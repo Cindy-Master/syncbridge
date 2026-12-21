@@ -1326,8 +1326,13 @@ function installParts(tool, card){
 // 同桥自己记的设置，不改这家工具自己的配置
 function connectPrefs(tool, prefs, card){
   const id = tool.id, models = P[id]?.models || [];
-  const save = async (patch, control) => {
+  // 一张卡片上的保存一个接一个：后一次要带上前一次存好的结果，不能同时发出去互相覆盖
+  let saving = Promise.resolve();
+  const save = (patch, control) => {
     if (control) control.disabled = true;
+    return saving = saving.then(() => saveNow(patch, control));
+  };
+  const saveNow = async (patch, control) => {
     try {
       const saved = await deskPost("connect_prefs", {tool:id, enabled:prefs.enabled, exe:prefs.exe, model:prefs.model, effort:prefs.effort, ...patch});
       Object.assign(prefs, saved);
