@@ -28,6 +28,7 @@ from pathlib import Path
 from ..xagent import CanonicalSession, PLACEHOLDER
 from . import checkpoints, handoff, tool_prefs, vcs
 from .acp import AntigravityAdapter, _write_json, resolve_agy_model
+from .dsh import DshAdapter
 from .providers import ClaudeAdapter, CodexAdapter, normalize_mode, tier_rank
 from .tool_api import ToolServer
 from .tools_config import ToolsConfig
@@ -89,6 +90,10 @@ def _effort_value(value):
 _AGY_MODEL_GONE = "Antigravity 已没有原来选的模型，已改用工具默认模型和思考等级。"
 
 
+def _model_gone(provider):
+    return _AGY_MODEL_GONE.replace("Antigravity", handoff.NAMES.get(provider, provider), 1)
+
+
 class _Sink:
     """一轮对话的「记账员」：把工具报来的东西写进存储，并推给界面。"""
 
@@ -118,7 +123,7 @@ class _Sink:
             self.model = self.desk.running[self.tid]["model"] = model
             self.desk.store.update_thread(self.tid, touch=False, model=model, effort=effort)
             if not model:
-                self.desk._notice(self.tid, _AGY_MODEL_GONE, self.provider)
+                self.desk._notice(self.tid, _model_gone(self.provider), self.provider)
 
     def clean(self, value):
         """工具可能把启动参数回显在审批、结果、诊断甚至模型回答里。"""
@@ -217,7 +222,7 @@ class _Sink:
         store = self.desk.store
         with store.lock:
             # ACP 有时到下一条通知才带上文件差异。保留原编号和顺序，改正这一条的类型。
-            if kind == "file_change" and self.provider == "antigravity":
+            if kind == "file_change" and self.provider in ("antigravity", "dsh"):
                 store.db.execute("UPDATE items SET kind='file_change' WHERE id=? AND kind='command'", (self.ids[key],))
             it = store.update_item(self.ids[key], text=text, data=patch_data or None, status=status)
         self.last_write[key] = self.desk.clock()
@@ -312,7 +317,7 @@ class Desk:
         self._pin_top = self.store.top_pin()
         self._preset_file = self.state / "desk-snooze.json"
         self.adapters = adapters or {"claude": ClaudeAdapter(), "codex": CodexAdapter(),
-                                     "antigravity": AntigravityAdapter(self.state)}
+                                     "antigravity": AntigravityAdapter(self.state), "dsh": DshAdapter(self.state)}
         self.cond = threading.Condition()
         self.events: dict[str, list] = {}
         self.seq = 0
@@ -1365,7 +1370,8 @@ class Desk:
         try:
             servers = config.sessions_mcp_servers(provider, issues=issues)
             hidden = config.hidden_skills(provider)
-            off = [] if provider == "antigravity" else config.hidden_servers(provider)
+            # Antigravity 和 DeepSeek Harness 的 ACP 没法按会话关掉它们自己配置里的服务
+            off = config.hidden_servers(provider) if provider in ("claude", "codex") else []
             templates = config.list_servers() if servers else {}
         except (ValueError, OSError):
             sink.item("mcp-config", "notice", "无法读取工具设置，已跳过额外服务和技能设置")
@@ -1844,7 +1850,8 @@ class Desk:
             if r.get("error") == "resume_failed" and not sink.cancelled.is_set():
                 sink.usage = {}
                 sink.suggest = None
-                self._notice(tid, f"{handoff.NAMES[provider]} 的原会话找不到了，新开一个会话", provider)
+                # 驱动可以说明另开的原因（比如 DeepSeek Harness 的会话中途改不了权限）
+                self._notice(tid, r.get("restart") or f"{handoff.NAMES[provider]} 的原会话找不到了，新开一个会话", provider)
                 if raw_command:
                     deferred, pt = True, None
                 else:

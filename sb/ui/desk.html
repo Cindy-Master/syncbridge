@@ -11,7 +11,7 @@
   --bg:#0b0b0d; --side:#101013; --card:#17171a; --card2:#1e1e22; --hover:#1b1b1f; --sel:#232328; --line:#27272c;
   --text:#e8e8ec; --sub:#a0a0a8; --faint:#6f6f78; --me:#232327;
   --accent:#3b82f6; --accent-weak:#172a4a; --ok:#22c55e; --warn:#f59e0b; --warn-weak:#3a2a0c; --bad:#ef4444; --bad-weak:#3a1414;
-  --claude:#d97757; --codex:#10a37f; --agy:#5b8def;
+  --claude:#d97757; --codex:#10a37f; --agy:#5b8def; --dsh:#4d6bfe;
   --mono:Consolas,"Cascadia Mono",monospace;
 }
 :root[data-theme="light"]{ color-scheme: light;
@@ -362,7 +362,7 @@ dialog h3{margin:0 0 12px;font-size:16px}
 .ns{display:flex;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
 .ns .p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .badge{display:inline-block;font-size:11px;padding:0 7px;border-radius:6px;color:#fff;line-height:18px}
-.b-claude{background:var(--claude)} .b-codex{background:var(--codex)} .b-antigravity{background:var(--agy)}
+.b-claude{background:var(--claude)} .b-codex{background:var(--codex)} .b-antigravity{background:var(--agy)} .b-dsh{background:var(--dsh)}
 .recent a{color:var(--accent);text-decoration:none} .recent div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 提示放在顶栏下方，只有「撤销」接收点击。 */
 #toast{position:fixed;left:50%;top:64px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:10px;
@@ -545,7 +545,9 @@ dialog h3{margin:0 0 12px;font-size:16px}
 "use strict";
 const TOKEN = "__SB_TOKEN__";
 const $ = id => document.getElementById(id);
-const NAMES = {claude: "Claude Code", codex: "Codex", antigravity: "Antigravity"};
+const NAMES = {claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", dsh: "DeepSeek Harness"};
+// 用量、额度、技能这几处只管这三家；DeepSeek Harness 只接进了对话台
+const LOCAL_TOOLS = ["claude", "codex", "antigravity"];
 let pending = [];   // 待发送的附件
 let queue = [];     // 排着队的消息（工具在跑时发的，等这一轮做完再发）
 let P = {}, threads = [], cur = null, items = new Map(), seq = 0, running = null, approvals = new Map(), pollGen = 0, recent = null;
@@ -579,6 +581,7 @@ const ICON = {
   claude: () => svg('<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/>', "stroke:var(--claude);stroke-width:2.2"),
   codex: () => svg('<path d="M12 3.5 19.5 8v8L12 20.5 4.5 16V8z"/><circle cx="12" cy="12" r="2.6"/>', "stroke:var(--codex)"),
   antigravity: () => svg('<path d="M12 4 20 20H4z"/>', "stroke:var(--agy)"),
+  dsh: () => svg('<path d="M3 12.5C5.5 8.5 9 6.5 13 6.5c3.5 0 6 2 8 5-2 3-4.5 5-8 5-4 0-7.5-1.5-10-4z"/><circle cx="16.5" cy="11" r="1"/>', "stroke:var(--dsh)"),
   term: () => svg('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7.5 10 2.5 2-2.5 2M12.5 14.5H16"/>'),
   file: () => svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9.5 14.5l2 2 3.5-4"/>'),
   folder: () => svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', "width:13px;height:13px"),
@@ -1016,8 +1019,8 @@ async function loadQuota(box, signal){
     const data = await api("/api/usage/quota", undefined, {signal});
     if (signal.aborted) return;
     box.replaceChildren(title);
-    for (const [id, name] of Object.entries(NAMES)){
-      const group = data[id], row = h("section", {}, h("h4", {}, name));
+    for (const id of LOCAL_TOOLS){
+      const group = data[id], name = NAMES[id], row = h("section", {}, h("h4", {}, name));
       if (id === "antigravity"){
         const toggle = h("input", {type:"checkbox", id:"quota-agy", role:"switch", checked:group.enabled});
         row.append(h("label", {}, toggle, "打开后会运行 agy 自己的 usage 命令，它会联网查你的额度"));
@@ -1043,7 +1046,7 @@ async function loadQuota(box, signal){
   }
 }
 function accessForm(wrap, tools){
-  const fields = Object.keys(NAMES).map(tool => h("input", {type:"checkbox", role:"switch", value:tool, checked:tools[tool].allowed}));
+  const fields = LOCAL_TOOLS.map(tool => h("input", {type:"checkbox", role:"switch", value:tool, checked:tools[tool].allowed}));
   const save = h("button", {class:"primary", id:"usage-save", onclick:async () => {
     save.disabled = true;
     for (const f of fields) f.disabled = true;
@@ -1234,7 +1237,7 @@ function openConnect(){
 }
 // 工具接入：每家一张卡片。先画出来写「检测中」，查好一家填一家（查一家要两三秒）。
 // 每家都能设：在同桥里用不用、默认模型和思考等级、程序位置；能用的可以换账号、退出登录。
-const CONNECT_TOOLS = ["claude", "codex", "antigravity"];
+const CONNECT_TOOLS = ["claude", "codex", "antigravity", "dsh"];
 async function reloadProviders(){
   const r = await api("/api/desk/providers");
   P = Object.fromEntries(r.providers.map(p => [p.id, p]));
@@ -1250,7 +1253,7 @@ function recheckConnect(card, id){
   fillConnect(fresh, id);
 }
 function renderConnect(box){
-  box.append(hint("同桥用你电脑上的 Claude Code、Codex、Antigravity 来对话。接好任意一家就能开始用；哪家没接好，照卡片上的提示点一下。"));
+  box.append(hint("同桥用你电脑上的 Claude Code、Codex、Antigravity、DeepSeek Harness 来对话。接好任意一家就能开始用；哪家没接好，照卡片上的提示点一下。"));
   for (const id of CONNECT_TOOLS){
     const card = connectCard(id);
     box.append(card);
@@ -1274,7 +1277,14 @@ async function fillConnect(card, id){
     try { await deskPost("connect_login", {tool:id}); recheckConnect(card, id); }
     catch (e){ toast(e.message); }
   };
-  if (tool.state === "ready"){
+  if (tool.state === "missing") parts.push(...installParts(tool, card));
+  else if (tool.login === false){   // DeepSeek Harness 没有登录：模型和密钥在它自己的配置里
+    if (tool.state === "ready" && tool.config) parts.push(h("p", {class:"small muted cc-config"}, tool.config));
+    parts.push(h("div", {class:"dbar cc-actions"},
+      h("button", {class:"cc-open-config", onclick:async () => {
+        try { await deskPost("connect_config", {tool:id}); } catch (e){ toast(e.message); }
+      }}, "打开配置文件夹"), again));
+  } else if (tool.state === "ready"){
     parts.push(h("div", {class:"dbar cc-actions"},
       h("button", {class:"cc-login", disabled:tool.logging_in, onclick:login}, tool.logging_in ? "等你登录…" : "换账号"),
       h("button", {class:"danger cc-logout", onclick:async e => {
@@ -1296,14 +1306,6 @@ async function fillConnect(card, id){
       : "点「登录」会打开一个命令窗口，照提示登完它会自己关掉，这里会自动变成「可以用」。"),
       h("div", {class:"dbar cc-actions"},
         h("button", {class:"primary cc-login", disabled:tool.logging_in, onclick:login}, tool.logging_in ? "等你登录…" : "登录"), again));
-  } else {
-    const ins = tool.install || {};
-    parts.push(h("p", {class:"small muted"}, ins.note || ""),
-      h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
-        h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
-      h("div", {class:"dbar cc-actions"},
-        ins.url ? h("button", {onclick:async () => { try { await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
-        h("button", {onclick:() => recheckConnect(card, id)}, "装好了，重新检测")));
   }
   if (tool.prefs) parts.push(connectPrefs(tool, prefs, card));
   card.replaceChildren(...parts);
@@ -1311,6 +1313,15 @@ async function fillConnect(card, id){
   if (tool.logging_in) setTimeout(() => {
     if (card.isConnected && page === "settings" && settingsTab === "connect") recheckConnect(card, id);
   }, 3000);
+}
+function installParts(tool, card){
+  const ins = tool.install || {};
+  return [h("p", {class:"small muted"}, ins.note || ""),
+    h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
+      h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
+    h("div", {class:"dbar cc-actions"},
+      ins.url ? h("button", {onclick:async () => { try { await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
+      h("button", {onclick:() => recheckConnect(card, tool.id)}, "装好了，重新检测"))];
 }
 // 同桥自己记的设置，不改这家工具自己的配置
 function connectPrefs(tool, prefs, card){
@@ -1354,7 +1365,7 @@ function connectPrefs(tool, prefs, card){
       prefLine(h("div", {}, "默认思考等级"), pickE));
   } else if (prefs.enabled) box.append(hint("接好以后才能选默认模型和思考等级。"));
   const exe = h("input", {type:"text", class:"cp-exe", value:prefs.exe, spellcheck:false, autocomplete:"off",
-    placeholder:"完整路径，例如 C:\\…\\" + {claude:"claude.exe", codex:"codex.exe", antigravity:"agy.exe"}[id]});
+    placeholder:"完整路径，例如 C:\\…\\" + {claude:"claude.exe", codex:"codex.exe", antigravity:"agy.exe", dsh:"dsh.cmd"}[id]});
   box.append(h("details", {class:"cc-exe", open:!!prefs.exe},
     h("summary", {}, "程序位置 · " + (prefs.exe && !tool.exe_missing ? "已指定" : "自动找")),
     hint(tool.exe_missing ? "指定的位置找不到程序了，现在用的是自动找到的：" + (tool.path || "没找到")
@@ -1611,8 +1622,8 @@ function renderTools(box, data){
       h("button", {onclick:() => serverDialog(row.name, row.config)}, "加入")));
   }
   box.append(h("h3", {}, "技能"), hint("按工具设置。这里只列出用户目录里的技能。"));
-  for (const [provider, title] of Object.entries(NAMES)){
-    const rows = data.skills.filter(s => s.provider === provider);
+  for (const provider of LOCAL_TOOLS){
+    const title = NAMES[provider], rows = data.skills.filter(s => s.provider === provider);
     box.append(h("h4", {}, title));
     if (!rows.length) box.append(hint("没有发现技能。"));
     for (const skill of rows) box.append(prefLine(h("div", {}, skill.name, hint(skill.description)),
@@ -1884,7 +1895,7 @@ function effortOptions(){
   return levels[0].filter(v => typeof v === "string" && v && levels.every(xs => xs.includes(v)));
 }
 function effortLabel(value){
-  const labels = {none:"关闭",minimal:"最低",low:"低",medium:"中",high:"高",xhigh:"超高",extra:"超高",max:"最高",ultra:"极高",persistent:"持续思考"};
+  const labels = {none:"关闭",off:"关闭",minimal:"最低",low:"低",medium:"中",high:"高",xhigh:"超高",extra:"超高",max:"最高",ultra:"极高",persistent:"持续思考"};
   const key = value.toLowerCase();
   return !value ? "默认" : Object.hasOwn(labels,key) ? labels[key] : value;
 }

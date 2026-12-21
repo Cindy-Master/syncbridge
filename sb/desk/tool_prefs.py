@@ -7,10 +7,11 @@ import json
 import threading
 from pathlib import Path
 
-TOOLS = ("claude", "codex", "antigravity")
+TOOLS = ("claude", "codex", "antigravity", "dsh")
 DEFAULT = {"enabled": True, "exe": "", "model": "", "effort": ""}
 # Claude 的 SDK 只认真正的 claude.exe（npm 的 claude.cmd 外壳它不接）
-_SUFFIXES = {"claude": (".exe",), "codex": (".exe", ".cmd"), "antigravity": (".exe",)}
+_SUFFIXES = {"claude": (".exe",), "codex": (".exe", ".cmd"), "antigravity": (".exe",),
+             "dsh": (".cmd", ".exe")}   # npm 全局装的 dsh 是 dsh.cmd
 _LOCK = threading.Lock()
 _state: Path | None = None
 

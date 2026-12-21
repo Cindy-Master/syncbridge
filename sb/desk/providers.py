@@ -876,12 +876,13 @@ class _RpcError(RuntimeError):
 class _Rpc:
     """按行收发 JSON-RPC。先登记子进程，再由驱动做初始化握手。"""
 
-    def __init__(self, exe: str | list[str], name="Codex"):
+    def __init__(self, exe: str | list[str], name="Codex", env=None):
         self.name = name
         self.exe = exe
         cmd = exe if isinstance(exe, list) else [exe, "app-server", "--listen", "stdio://"]
+        # env 为 None 时照旧继承同桥自己的环境；DeepSeek Harness 靠环境变量定权限档和关遥测。
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
                                   creationflags=0x08000000 if os.name == "nt" else 0)
         self.lock = threading.Lock()
         self.n = 0
@@ -999,12 +1000,12 @@ class _RpcAdapter:
         self._processes = set()
         self._shutdown = False
 
-    def _open_rpc(self, cmd, name, *, explicit=False):
+    def _open_rpc(self, cmd, name, *, explicit=False, env=None):
         with self._process_lock:
             if self._shutdown and not explicit:
                 raise RuntimeError("对话台正在关闭")
             self._processes = {rpc for rpc in self._processes if rpc.alive()}
-            rpc = _Rpc(cmd, name)
+            rpc = _Rpc(cmd, name, env=env)
             self._processes.add(rpc)
             return rpc
 

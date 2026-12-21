@@ -34,7 +34,7 @@ TOOLS = [
     _tool("delegate_task", "派一个子任务。共用项目目录，只把 task 发给对方，不带历史，请别写口令。"
           "默认 async 会立刻给你编号，做完会叫醒你，没有别的事就结束本轮。wait 最多等 45 秒，超时仍会继续做。"
           "effort 是对方的思考等级，取值见 delegate_capabilities 里该模型的 efforts；不填时主对话的等级对方也有就沿用，否则用对方默认。",
-          {"task": STRING, "provider": {"type": "string", "enum": ["claude", "codex", "antigravity"]},
+          {"task": STRING, "provider": {"type": "string", "enum": ["claude", "codex", "antigravity", "dsh"]},
            "model": STRING, "effort": STRING, "title": STRING, "mode": {"type": "string", "enum": ["async", "wait"]},
            "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 45000}}, ["task", "provider"]),
     _tool("peers_list", "列出可以发消息的其他对话（不是子任务）：编号、标题、项目目录、用的工具、是不是正在跑。"

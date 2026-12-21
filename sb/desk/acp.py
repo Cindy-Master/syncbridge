@@ -201,6 +201,11 @@ def _launch(call):
 
 
 class _Turn:
+    # 同一套 ACP 记账也给 DeepSeek Harness 用：它的工具名、子代理和称呼不一样，由子类换掉这三样。
+    tool_info = staticmethod(_tool_info)
+    launch = staticmethod(_launch)
+    label = "Antigravity"
+
     def __init__(self, rpc, sid, thread_id, sink, tier):
         self.rpc, self.sid, self.thread_id, self.sink = rpc, sid, thread_id, sink
         self.tier = tier
@@ -245,7 +250,7 @@ class _Turn:
             # 后续消息可能只有状态，没有工具名、路径或命令。
             call = self.tools.setdefault(key, {})
             call.update({k: v for k, v in update.items() if v is not None})
-            edit, paths, command = _tool_info(call)
+            edit, paths, command = self.tool_info(call)
             if edit:
                 call["kind"] = "edit"
                 paths = list(dict.fromkeys(call.get("paths", []) + paths))
@@ -268,7 +273,7 @@ class _Turn:
             data["output"] = call.get("output", "")
             if status == "error" and (call.get("_meta") or {}).get("is_mcp_tool_call"):
                 data["output"] = "MCP 服务调用失败"
-            agent = call.get("subagent") or _launch(call)
+            agent = call.get("subagent") or self.launch(call)
             if agent:
                 call["subagent"] = data["subagent"] = agent
             self.sink.item("tool-" + key, kind, text, data, status)
@@ -276,12 +281,12 @@ class _Turn:
     def permission(self, rid, params):
         info = params.get("toolCall") or {}
         call = {**self.tools.get(info.get("toolCallId"), {}), **{k: v for k, v in info.items() if v is not None}}
-        edit, paths, command = _tool_info(call)
+        edit, paths, command = self.tool_info(call)
         paths = paths or call.get("paths", [])
-        title = call.get("title") or "Antigravity 要调用工具"
+        title = call.get("title") or f"{self.label} 要调用工具"
         req = {"tool": "改文件" if edit else ("命令" if command else "工具"), "title": title,
                "detail": command or "、".join(paths) or title, "reason": ""}
-        agent = _launch(call) or call.get("subagent")
+        agent = self.launch(call) or call.get("subagent")
         if agent:
             self.tools.setdefault(call["toolCallId"], {})["subagent"] = agent
             req["data"] = {"subagent": agent}
