@@ -1,0 +1,10 @@
+# 本地工具与个人配置，禁止入库
+.claude/
+CLAUDE.md
+# 下载的同步引擎与运行期数据
+bin/
+data/
+testlab/
+__pycache__/
+*.pyc
+*.log
