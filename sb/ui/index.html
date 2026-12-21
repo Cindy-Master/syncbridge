@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同桥 · 双机同步</title>
+<style>
+:root{
+  --bg:#f5f6f8; --card:#fff; --line:#e3e6ec; --text:#1c2230; --sub:#5d6578; --faint:#9aa1b1;
+  --accent:#235cdb; --on-accent:#fff; --accent-weak:#e8efff; --ok:#147448; --ok-weak:#e4f6ec; --warn:#89560e; --warn-weak:#fdf3dc;
+  --bad:#b53036; --bad-weak:#fde8e8; --ghost:#eef1f6;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#12151b; --card:#1b1f28; --line:#2c3240; --text:#e6e9f0; --sub:#9aa3b5; --faint:#6b7386;
+    --accent:#6f9bff; --on-accent:var(--bg); --accent-weak:#1f2b47; --ok:#4cc38a; --ok-weak:#17332a; --warn:#e0b252; --warn-weak:#3a3018;
+    --bad:#f07a7a; --bad-weak:#3d2020; --ghost:#222733; }
+}
+*{box-sizing:border-box}
+body.embed header h1, body.embed .to-desk{display:none}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 18px 60px}
+h1{font-size:20px;margin:0}
+h2{font-size:15px;margin:0 0 12px;display:flex;align-items:center;gap:8px}
+header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+header .sp{flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:14px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12.5px;background:var(--ghost);color:var(--sub);white-space:nowrap}
+.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--faint)}
+.pill.ok{background:var(--ok-weak);color:var(--ok)} .pill.ok::before{background:var(--ok)}
+.pill.warn{background:var(--warn-weak);color:var(--warn)} .pill.warn::before{background:var(--warn)}
+.pill.bad{background:var(--bad-weak);color:var(--bad)} .pill.bad::before{background:var(--bad)}
+.pill.busy{background:var(--accent-weak);color:var(--accent)} .pill.busy::before{background:var(--accent);animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.25}}
+button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:5px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+button.link{border:none;background:none;color:var(--accent);padding:2px 4px}
+button.danger:hover{border-color:var(--bad);color:var(--bad)}
+button:disabled{color:var(--sub);background:var(--ghost);border-color:var(--line);cursor:default}
+input[type=text],input[type=password],input[type=number],textarea{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 9px;width:100%}
+textarea{resize:vertical;font-family:Consolas,monospace;font-size:12px;word-break:break-all}
+label.f{display:block;font-size:12.5px;color:var(--sub);margin-bottom:3px}
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:1fr 1fr} .g-relay{grid-template-columns:2fr 1fr}
+@media (max-width:700px){.g2,.g-relay{grid-template-columns:1fr}}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.muted{color:var(--sub)} .small{font-size:12.5px} .mono{font-family:Consolas,monospace;font-size:12px}
+.sw{position:relative;width:40px;height:22px;flex:none}
+.sw input{opacity:0;width:100%;height:100%;margin:0;position:absolute;cursor:pointer;z-index:1}
+.sw span{position:absolute;inset:0;border-radius:999px;background:var(--line);transition:.15s}
+.sw span::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s;box-shadow:0 1px 2px #0003}
+.sw input:checked+span{background:var(--accent)} .sw input:checked+span::after{left:21px}
+.sw input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.group-title{font-size:12.5px;color:var(--sub);margin:14px 0 6px;letter-spacing:.04em}
+.item{border:1px solid var(--line);border-radius:10px;padding:11px 13px;margin-bottom:8px}
+.item.avail{border-style:dashed;background:var(--ghost)}
+.item.avail .lbl{color:var(--sub)}
+.item .head{display:flex;align-items:center;gap:12px}
+.item .body{flex:1;min-width:0}
+.item .name{font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.item .path{color:var(--sub);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .desc{color:var(--sub);font-size:12.5px}
+.item .acts{display:flex;gap:2px;flex:none}
+.bar{height:4px;border-radius:2px;background:var(--line);margin-top:8px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);transition:width .4s}
+.ghost-ico{width:20px;height:20px;vertical-align:-4px}
+.tree{margin-top:10px;border-top:1px dashed var(--line);padding-top:8px}
+.tree ul{list-style:none;margin:0;padding-left:20px} .tree>ul{padding-left:0}
+.tree li{padding:1px 0}
+.tree .n{display:flex;align-items:center;gap:6px;min-height:26px}
+.tree .tw{width:18px;text-align:center;cursor:pointer;color:var(--sub);user-select:none;flex:none}
+.tree .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tree .off .nm{color:var(--sub);text-decoration:line-through}
+.tree .sz{color:var(--sub);font-size:12px;margin-left:auto;white-space:nowrap;padding-left:10px}
+.tag{font-size:11.5px;padding:0 6px;border-radius:5px;background:var(--ghost);color:var(--sub);white-space:nowrap}
+.tag.you{background:var(--accent-weak);color:var(--accent)}
+.note{border-left:3px solid var(--warn);background:var(--warn-weak);border-radius:6px;padding:8px 12px;margin:8px 0;font-size:13px}
+.note.bad{border-color:var(--bad);background:var(--bad-weak)}
+.note.info{border-color:var(--accent);background:var(--accent-weak)}
+.opt{display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.opt:first-of-type{border-top:none}
+.opt .t{flex:1}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text);padding:20px;max-width:560px;width:calc(100% - 40px)}
+dialog::backdrop{background:#0007}
+dialog h3{margin:0 0 10px;font-size:16px}
+#toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:9px;display:none;max-width:80%;z-index:9}
+.log div{padding:2px 0;font-size:12.5px;color:var(--sub)}
+details>summary{cursor:pointer;color:var(--sub);font-size:13px}
+.disc{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line)}
+.disc .p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>同桥</h1>
+  <span class="muted" id="mname"></span>
+  <a href="/" class="to-desk" style="color:var(--accent);text-decoration:none;font-weight:600">← 对话台</a>
+  <span class="sp"></span>
+  <span class="pill" id="p-relay">中转服务器</span>
+  <span class="pill" id="p-peer">对面的电脑</span>
+</header>
+
+<section class="card" id="conn">
+  <h2>连接 <button class="link" id="conn-toggle"></button></h2>
+  <div id="conn-summary" class="muted small"></div>
+  <div id="conn-body">
+    <div class="grid g2" style="margin-top:6px">
+      <div>
+        <div class="group-title" style="margin-top:0">① 中转服务器（两台电脑填同一个）</div>
+        <div class="grid g-relay">
+          <div><label class="f" for="r-host">地址（域名或 IP）</label><input type="text" id="r-host" placeholder="例如 relay.example.com"></div>
+          <div><label class="f" for="r-port">端口</label><input type="number" id="r-port" min="1" max="65535" placeholder="22067"></div>
+        </div>
+        <details style="margin-top:8px"><summary>选填：口令与服务器编号</summary>
+          <div class="grid" style="margin-top:8px">
+            <div><label class="f" for="r-token">口令（服务器设了口令才填）</label><input type="text" id="r-token" autocomplete="off"></div>
+            <div><label class="f" for="r-id">服务器编号（填了会核验服务器身份，防冒充）</label><input type="text" id="r-id" autocomplete="off"></div>
+          </div>
+        </details>
+        <div class="row" style="margin-top:10px"><button class="primary" id="r-save">保存中转设置</button><span class="small muted" id="r-msg"></span></div>
+      </div>
+      <div>
+        <div class="group-title" style="margin-top:0">② 配对（只需做一次）</div>
+        <div id="pair-none">
+          <label class="f">本机的配对码 —— 复制后贴到另一台电脑</label>
+          <div class="row" style="flex-wrap:nowrap"><textarea id="my-code" rows="2" readonly></textarea><button id="copy-code">复制</button></div>
+          <label class="f" style="margin-top:10px" for="peer-code">或者：把另一台电脑的配对码贴在这里</label>
+          <div class="row" style="flex-wrap:nowrap"><input type="text" id="peer-code" placeholder="SB1.……" autocomplete="off"><button class="primary" id="do-pair">配对</button></div>
+          <div id="pending"></div>
+        </div>
+        <div id="pair-done" hidden>
+          <div class="row"><div><b id="peer-name"></b><div class="small muted mono" id="peer-id"></div></div><span style="flex:1"></span><button class="danger" id="unpair">解除配对</button></div>
+          <div id="peer-warn"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>云端存储 <span class="pill" id="cloud-status">未开启</span></h2>
+  <div class="small muted">另一台关机时，改动先加密存到你自己的服务器，等它开机再取。两台电脑都要在服务器上登记一次。</div>
+  <div class="row" style="margin:10px 0">
+    <button id="cloud-copy" disabled>复制给服务器的命令</button>
+    <span class="small muted">在服务器终端粘贴并执行，登记这台电脑。命令里没有云端密码。</span>
+  </div>
+  <div id="cloud-folders" class="small"></div>
+  <details id="cloud-settings">
+    <summary>设置云端存储</summary>
+    <div class="grid g2" style="margin-top:8px">
+      <div><label class="f" for="c-host">服务器地址（域名或 IP，默认用中转地址）</label><input id="c-host" type="text"></div>
+      <div><label class="f" for="c-id">服务器设备编号（复制 sudo syncbridge-cloud id 的结果）</label><input id="c-id" type="text" autocomplete="off"></div>
+      <div><label class="f" for="c-pass">云端密码</label><input id="c-pass" type="password" autocomplete="new-password"></div>
+      <div><label class="f" for="c-confirm">再输一遍云端密码</label><input id="c-confirm" type="password" autocomplete="new-password"></div>
+    </div>
+    <div class="row"><label><input id="c-show" type="checkbox"> 显示密码</label><span id="c-set" class="small muted"></span></div>
+    <div class="note">两台电脑必须填同一个强密码，只在电脑上填。丢了密码，服务器上那份就解不开了，电脑上的文件不受影响。已有的云端文件不能直接换密码。</div>
+    <div class="row"><button class="primary" id="c-save">保存并开启</button><button class="danger" id="c-off" hidden>关闭本机云端存储</button></div>
+  </details>
+</section>
+
+<section class="card">
+  <h2>同步内容</h2>
+  <div class="row">
+    <button class="primary" id="add-folder">＋ 添加文件夹</button>
+    <button id="discover">从各软件的记录里找项目</button>
+    <span style="flex:1"></span>
+    <label class="row small" style="gap:8px;cursor:pointer" title="对面有、本机还没拉取的文件夹，在本机对应位置显示成半透明的占位文件夹">
+      <span><img class="ghost-ico" src="/ghost.png" alt=""> 在文件夹里显示未拉取的占位</span>
+      <span class="sw"><input type="checkbox" id="ghosts"><span></span></span>
+    </label>
+  </div>
+  <div id="disc-box" hidden style="margin-top:10px"></div>
+  <div id="items"></div>
+</section>
+
+<section class="card" id="xagent-card">
+  <h2>跨 AI 上下文串联（直接进入 <code>/resume</code>）</h2>
+  <div class="row" style="margin-bottom:8px">
+    <label class="row small">自动串联 <span class="sw"><input type="checkbox" id="xa-auto"><span></span></span></label>
+    <button class="primary" id="xa-now">立即串联</button>
+    <span class="pill" id="xa-status"></span><span class="small muted" id="xa-last"></span>
+  </div>
+  <div class="small muted">在同一项目下用过 Antigravity、Claude Code 或 Codex 后，自动把对话转成另外两家的原生历史记录。打开任一工具输入 /resume 即可直接选用继续对话，无需现场读文件。</div>
+  <div class="note" id="xa-note" hidden></div>
+  <details id="xa-details" style="margin-top:10px"><summary>按项目查看最近串联的会话</summary>
+    <div id="xa-list" style="max-height:320px;overflow:auto"></div>
+  </details>
+</section>
+
+<section class="card" id="ctx-card">
+  <h2>项目上下文互通（开场自动带上）</h2>
+  <div class="small muted" style="margin-bottom:6px">在一个项目里打开任一 AI 工具、新开会话时，自动把另外两家在<b>同一项目</b>里的对话记录和规则文件附在会话开头。不用切换会话，用的就是你当前选的模型。</div>
+  <div id="ctx-tools"></div>
+  <div class="opt"><div class="t"><b>每次附上多少</b><div class="small muted">先保证每个会话都带上最后一轮（各自停在哪），再从最新的往前补；放不下的写进本机文件，资料里注明位置。附得越多越占上下文、越费额度。</div></div>
+    <select id="ctx-budget"><option value="20000">约 2 万字</option><option value="60000">约 6 万字（默认）</option><option value="150000">约 15 万字</option></select></div>
+  <div class="note" id="ctx-note" hidden></div>
+  <details id="ctx-prev" style="margin-top:8px"><summary>预览：某个项目在开场会附上什么</summary>
+    <div class="row" style="margin-top:8px;flex-wrap:nowrap">
+      <select id="ctx-proj" style="flex:1;min-width:0"></select>
+      <select id="ctx-tool"><option value="claude">给 Claude Code</option><option value="codex">给 Codex</option><option value="antigravity">给 Antigravity</option></select>
+      <button class="primary" id="ctx-go">预览</button>
+    </div>
+    <div id="ctx-out" style="margin-top:8px"></div>
+  </details>
+</section>
+
+<section class="card" id="db-card" hidden>
+  <h2>软件记录合并</h2>
+  <div class="small muted" style="margin-bottom:6px">Codex 的会话与项目列表、Antigravity 的对话存在数据库里，不能当普通文件传。这里按条合并：缺的补上，同一条留较新的，从不删除；合并前自动留备份。</div>
+  <div id="db"></div>
+</section>
+
+<section class="card" id="sw-card" hidden>
+  <h2>软件清单</h2>
+  <div class="small muted" id="sw-sum"></div>
+  <div id="sw-list" style="max-height:320px;overflow:auto;margin-top:6px"></div>
+  <div class="row" style="margin-top:10px"><button class="primary" id="sw-install">安装选中的</button><button id="sw-all">全选</button><button id="sw-refresh">重新清点本机</button><span class="small muted" id="sw-msg"></span></div>
+</section>
+
+<section class="card">
+  <h2>选项</h2>
+  <div class="opt"><div class="t"><b>开机自动启动</b><div class="small muted">登录 Windows 后在后台运行，不弹窗口；需要时打开本页面即可。</div></div><span class="sw"><input type="checkbox" id="o-auto"><span></span></span></div>
+  <div class="opt"><div class="t"><b>安全模式：软件开着时不动它的数据库</b><div class="small muted">开着时，Codex / Antigravity 正在运行就只标记「待合并」，关掉软件后自动合并。关闭本项则随时合并。</div></div><span class="sw"><input type="checkbox" id="o-safe"><span></span></span></div>
+  <div class="opt"><div class="t"><b>本机名称</b><div class="small muted">显示在对面电脑上的名字。</div></div><input type="text" id="o-name" style="width:200px"><button id="o-name-save">保存</button></div>
+  <div class="opt"><div class="t"><b>退出同桥</b><div class="small muted">停止所有同步并关闭后台程序。文件不受影响。</div></div><button class="danger" id="quit">退出</button></div>
+</section>
+
+<section class="card" id="conf-card" hidden>
+  <h2>需要你看一眼的冲突文件</h2>
+  <div class="small muted">两台电脑在同步完成前改了同一个文件。较新的版本已生效，较旧的那份改名保留在旁边（文件名里带 sync-conflict）。确认不需要后删掉即可。</div>
+  <div id="conf"></div>
+</section>
+
+<section class="card"><h2>最近动态</h2><div class="log" id="log"></div></section>
+</main>
+
+<dialog id="dlg"><h3 id="dlg-t"></h3><div id="dlg-b"></div><div class="row" style="justify-content:flex-end;margin-top:16px"><button id="dlg-no">取消</button><button class="primary" id="dlg-yes">确定</button></div></dialog>
+<div id="toast"></div>
+
+<script>
+if (new URLSearchParams(location.search).has("embed")) document.body.classList.add("embed");   // 放在对话台里打开
+
+"use strict";
+const TOKEN = "__SB_TOKEN__";
+// 同步设置通常嵌在对话台里，桌面接口只注入顶层窗口。
+const desktop = window.sbDesktop || (window.parent !== window && location.ancestorOrigins?.[0] === location.origin && window.parent.sbDesktop);
+const $ = id => document.getElementById(id);
+let S = null, connOpen = true, connTouched = false, formDirty = false;
+const swSel = new Set();  // 软件清单里勾选了的
+const openTree = {};      // 同步项 id → 已展开的子路径集合
+const treeData = {};      // 同步项 id → {子路径: 目录内容}
+
+function h(tag, attrs, ...kids){
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})){
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+}
+async function api(path, body){
+  const opt = {headers: {"X-SB-Token": TOKEN}};
+  if (body !== undefined){ opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({error: "后台没有回应"}));
+  if (!r.ok) throw new Error(j.error || ("出错 " + r.status));
+  return j;
+}
+let toastTimer;
+function toast(msg){ const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = "none", 4200); }
+async function act(path, body, okMsg){
+  try { const r = await api(path, body); if (okMsg) toast(okMsg); await refresh(); return r; }
+  catch (e){ toast(e.message); await refresh().catch(() => {}); return null; }
+}
+function size(n){
+  if (n == null) return "计算中…";
+  const u = ["B","KB","MB","GB","TB"]; let i = 0; let v = n;
+  while (v >= 1024 && i < 4){ v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(v >= 100 ? 0 : 1)) + " " + u[i];
+}
+function ask(title, bodyNodes, yesText){
+  return new Promise(res => {
+    $("dlg-t").textContent = title; const b = $("dlg-b"); b.replaceChildren(...[].concat(bodyNodes));
+    $("dlg-yes").textContent = yesText || "确定";
+    const d = $("dlg"); const done = v => { d.close(); $("dlg-yes").onclick = $("dlg-no").onclick = d.oncancel = null; res(v); };
+    $("dlg-yes").onclick = () => done(true); $("dlg-no").onclick = () => done(false); d.oncancel = () => done(false);
+    d.showModal();
+  });
+}
+
+const STATUS = {
+  synced: ["ok", "已同步"], pulling: ["busy", "正在拉取"], pushing: ["busy", "正在送往对面"], scanning: ["busy", "正在清点文件"],
+  "waiting-peer": ["warn", "本机已开 · 等对面开启"], offline: ["warn", "对面不在线 · 上线后自动续传"], "no-peer": ["warn", "还没配对"],
+  available: ["", "对面有 · 本机未拉取"], off: ["", "未开启"], error: ["bad", "出错"],
+};
+const REASON = {"off-never": "绝不同步", "off-preset": "默认不传", "off-user": "你取消的", "on-user": "你加上的"};
+const GROUPS = [["app", "软件的上下文"], ["secret", "凭证"], ["folder", "项目与文件夹"]];
+
+function renderBridge(){
+  const x = S.xagent || {}, names = {claude:"Claude Code", codex:"Codex", antigravity:"Antigravity"};
+  $("xa-auto").checked = S.xagent_enabled;
+  $("xa-status").className = "pill " + (x.errors?.length ? "bad" : Object.keys(x.pending || {}).length ? "warn" : x.last_sync ? "ok" : "");
+  $("xa-status").textContent = x.last_sync ? `已串联 ${x.session_count} 个会话 · 覆盖 ${x.project_count} 个项目` : "尚未串联";
+  $("xa-last").textContent = x.last_sync ? "上次串联 " + new Date(x.last_sync*1000).toLocaleString() : "";
+  const notes = Object.entries(x.pending || {}).map(([k,n]) => `${names[k]} 正在运行，${n} 条会话等待写入。关闭工具后自动重试，或点击「立即串联」。`);
+  notes.push(...(x.errors || []).slice(0,3));
+  $("xa-note").hidden = !notes.length;
+  $("xa-note").textContent = notes.join(" ");
+  $("xa-details").hidden = !x.projects?.length;
+  $("xa-list").replaceChildren(...(x.projects || []).map(p => h("div", {},
+    h("div", {class:"group-title"}, p.cwd),
+    p.sessions.map(s => h("div", {class:"disc"}, h("span", {class:"p", title:s.title}, s.title),
+      h("span", {class:"small muted"}, names[s.source] + " → " + s.targets.map(k => names[k]).join("、")))))));
+}
+const CTX_DESC = {
+  claude: "新开会话、/clear、压缩上下文之后自动附上；续接旧会话时不重复附",
+  codex: "新开会话时自动附上",
+  antigravity: "新对话开场时自动附上",
+};
+function renderContext(){
+  const c = S.context; if (!c) return;
+  const names = {claude: "Claude Code", codex: "Codex", antigravity: "Antigravity"};
+  $("ctx-tools").replaceChildren(...Object.entries(c.tools).map(([t, v]) => {
+    const sw = h("input", {type: "checkbox", "aria-label": "开场附上 · " + names[t]}); sw.checked = v.installed;
+    sw.addEventListener("change", () => toggleContext(t, sw));
+    let status = v.installed ? h("span", {class: "pill ok"}, "已装好") : h("span", {class: "pill"}, "未开启");
+    const extra = [];
+    if (t === "codex" && v.installed){
+      const tr = v.trust;
+      if (tr === "trusted"){ status = h("span", {class: "pill ok"}, "已生效"); }
+      else {
+        status = h("span", {class: "pill warn"}, tr ? "等你在 Codex 里确认信任" : "已装好 · 信任状态未知");
+        extra.push(h("div", {class: "small muted"}, "Codex 要你确认信任一次新加的钩子才会执行它；在 Codex 里看到钩子审核提示时选信任即可。改了预算后需要重新确认。"));
+      }
+      extra.push(h("button", {class: "link", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "正在问 Codex…";
+        const r = await act("/api/context-check-codex", {}); if (r) toast(r.trust === "trusted" ? "Codex 已信任这个钩子，已生效" : "Codex 还没信任这个钩子（" + (r.trust || "查不到") + "）"); }}, "检查 Codex 是否已信任"));
+    }
+    if (t === "antigravity" && v.installed) extra.push(h("div", {class: "small muted"}, "这一项没法自动验证（Antigravity 的后台要登录才能单独启动）。第一次用时请看一眼新对话的开头有没有同桥附上的资料（在那边显示为「SyncBridge」）。"));
+    return h("div", {class: "opt"}, h("div", {class: "t"}, h("b", {}, names[t]), " ", status,
+      h("div", {class: "small muted"}, CTX_DESC[t] + "。附上的是另外两家的内容。"), ...extra), h("span", {class: "sw"}, sw, h("span", {})));
+  }));
+  if (document.activeElement !== $("ctx-budget")) $("ctx-budget").value = String(c.budget);
+  $("ctx-note").hidden = !c.hook_errors;
+  $("ctx-note").textContent = c.hook_errors ? `开场钩子出过 ${c.hook_errors} 次错（不影响会话本身，只是那次没附上资料）。详情见 ${c.log}` : "";
+}
+async function toggleContext(tool, sw){
+  const names = {claude: "Claude Code", codex: "Codex", antigravity: "Antigravity"};
+  const on = sw.checked;
+  const where = {claude: "~/.claude/settings.json 里加一组开场钩子", codex: "~/.codex/hooks.json 里加一个开场钩子", antigravity: "~/.gemini/config/plugins 下加一个同桥插件（在那边名叫 SyncBridge）"}[tool];
+  const body = on ? [h("p", {}, `将在 ${where}。之后在任一项目里新开 ${names[tool]} 会话时，会自动附上另外两家在同一项目的上下文，每次约 ${Math.round(S.context.budget/10000)} 万字以内。`),
+    h("p", {class: "small muted"}, "只增删同桥自己那一组设置，别的原样保留；改动前会先备份。随时可以在这里关掉。")]
+    : [h("p", {}, `从 ${names[tool]} 移除同桥的开场钩子。它的其他设置不会动。`)];
+  if (!await ask((on ? "在 " : "从 ") + names[tool] + (on ? " 开启开场附上" : " 移除开场附上"), body, on ? "开启" : "移除")){ sw.checked = !on; return; }
+  await act("/api/context", {tool, on}, on ? "已开启" : "已移除");
+}
+let cloudDirty = false;
+function renderCloud(){
+  const c = S.cloud;
+  $("cloud-copy").disabled = false;
+  $("cloud-status").className = "pill" + (c.connected ? " ok" : c.enabled ? " warn" : "");
+  $("cloud-status").textContent = c.connected ? "已连上" : c.enabled ? "未连上" : "未开启";
+  if (!cloudDirty){
+    $("c-host").value = c.host || (formDirty ? $("r-host").value : S.relay.host) || "";
+    $("c-id").value = c.device_id;
+  }
+  $("c-set").textContent = c.password_set ? "已设置。服务器编号不变时，留空沿用原密码。" : "";
+  $("c-off").hidden = !c.enabled;
+  $("c-save").textContent = c.enabled ? "保存云端设置" : "保存并开启";
+  const rows = c.folders.map(f => {
+    let msg = "未连上，暂时查不到进度";
+    if (c.connected){
+      if (!f.valid) msg = "等待服务器确认分享";
+      else if (f.latest) msg = "云端已是最新";
+      else msg = `还差 ${f.needItems} 项（${size(f.needBytes)}），待删除 ${f.needDeletes} 项`;
+    }
+    return h("div", {class:"row"}, h("b", {}, f.label), h("span", {class:"muted"}, msg));
+  });
+  if (c.enabled && (!c.connected || c.folders.some(f => !f.valid)))
+    rows.push(h("div", {class:"note"}, "如果一直连不上或没进度，请核对登记、云端编号和两台电脑的密码，并确认服务器已放行 TCP 22000。"));
+  $("cloud-folders").replaceChildren(...rows);
+}
+function render(){
+  renderCloud();
+  renderBridge();
+  renderContext();
+  $("mname").textContent = S.machine.name;
+  // 顶部状态
+  const pr = $("p-relay"), pp = $("p-peer");
+  if (!S.relay.configured){ pr.className = "pill warn"; pr.textContent = "还没设置中转服务器"; }
+  else if (S.relay.ok){ pr.className = "pill ok"; pr.textContent = "中转服务器已连上"; }
+  else { pr.className = "pill bad"; pr.textContent = "中转服务器连不上"; }
+  if (!S.peer){ pp.className = "pill warn"; pp.textContent = "还没配对"; }
+  else if (S.peer.connected){ pp.className = "pill ok"; pp.textContent = S.peer.name + " 在线 · 经中转"; }
+  else if (S.peer.waiting_accept){ pp.className = "pill warn"; pp.textContent = "等「" + S.peer.name + "」那边点接受"; }
+  else { pp.className = "pill"; pp.textContent = S.peer.name + " 不在线"; }
+
+  // 连接卡片：配好之前展开，配好之后自动收起；用户手动点过就听用户的
+  const ready = S.relay.configured && S.peer && !S.peer.waiting_accept;
+  if (!connTouched) connOpen = !ready;
+  $("conn-body").hidden = !connOpen;
+  $("conn-toggle").textContent = connOpen ? (ready ? "收起" : "") : "修改";
+  $("conn-summary").hidden = connOpen;
+  $("conn-summary").textContent = ready ? `中转 ${S.relay.host}:${S.relay.port} · 已与「${S.peer.name}」配对` : "";
+  if (!formDirty){
+    $("r-host").value = S.relay.host || ""; $("r-port").value = S.relay.port || ""; $("r-token").value = S.relay.token || ""; $("r-id").value = S.relay.id || "";
+  }
+  $("r-msg").textContent = S.relay.configured ? (S.relay.ok ? "已连上" : ("连不上：" + (S.relay.error || "请检查地址、端口、口令和服务器防火墙"))) : "";
+  $("my-code").value = S.pair_code;
+  $("pair-none").hidden = !!S.peer; $("pair-done").hidden = !S.peer;
+  if (S.peer){
+    $("peer-name").textContent = S.peer.name; $("peer-id").textContent = S.peer.device_id.slice(0, 23) + "…";
+    const w = [];
+    if (S.peer.tool && S.peer.tool !== S.version) w.push(h("div", {class: "note"}, `两台电脑的同桥版本不同（本机 ${S.version}，对面 ${S.peer.tool}）。请把两边更新到同一版本，否则同步范围可能不一致。`));
+    if (S.peer.home && S.peer.home.toLowerCase() !== S.machine.home.toLowerCase()) w.push(h("div", {class: "note"}, `两台电脑的用户主目录不同（本机 ${S.machine.home}，对面 ${S.peer.home}）。文件夹位置和 Codex 的记录会自动换算；Antigravity 旧对话里的文件链接可能点不开。`));
+    $("peer-warn").replaceChildren(...w);
+  }
+  $("pending").replaceChildren(...S.pending_devices.map(d => h("div", {class: "note info row"},
+    h("div", {style: "flex:1"}, h("b", {}, d.name), " 请求和本机配对", h("div", {class: "small mono muted"}, d.device_id.slice(0, 23) + "…")),
+    h("button", {class: "primary", onclick: () => act("/api/accept", {device_id: d.device_id}, "已配对")}, "接受"))));
+
+  $("ghosts").checked = S.show_ghosts; $("o-safe").checked = S.db_safe_mode;
+  if (!desktop) $("o-auto").checked = S.autostart;
+  if (document.activeElement !== $("o-name")) $("o-name").value = S.machine.name;
+
+  renderItems();
+
+  // 数据库合并
+  $("db-card").hidden = S.db.length === 0;
+  $("db").replaceChildren(...S.db.map(d => {
+    const cls = {merged: "ok", idle: "ok", pending: "warn", note: "warn", error: "bad", absent: "warn"}[d.state] || "";
+    return h("div", {class: "opt"},
+      h("div", {class: "t"}, h("b", {}, d.label), " ", h("span", {class: "pill " + cls}, {merged: "已合并", idle: "已是最新", pending: "待合并", note: "已合并 · 有提示", error: "出错", absent: "本机没有数据"}[d.state] || d.state),
+        h("div", {class: "small muted"}, d.msg || "")),
+      d.state === "pending" ? h("button", {onclick: async () => {
+        if (await ask("现在合并 " + d.label + " 的记录？", [h("p", {}, d.label + " 正在运行。合并只会往它的数据库里补记录、不会删除，合并前会先留备份；但软件可能要重启后才显示新并入的内容。")], "现在合并"))
+          act("/api/merge", {app: d.app}, "已合并");
+      }}, "现在合并") : null);
+  }));
+
+  // 软件清单
+  const sw = S.software;
+  $("sw-card").hidden = !S.peer;
+  if (S.peer){
+    const day = t => new Date(t * 1000).toLocaleString("zh-CN", {hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+    let sum = "只对比「装了哪些软件」，不传软件本体和它的数据。系统认不出的绿色版软件不在其中。";
+    sum += sw.mine ? `　本机 ${sw.mine.count} 个（${day(sw.mine.time)} 清点）` : (sw.exporting ? "　正在清点本机…" : "　本机还没清点");
+    sum += sw.peer ? `　对面 ${sw.peer.count} 个` : "　对面的清单还没传过来";
+    $("sw-sum").textContent = sum;
+    for (const id of [...swSel]) if (!sw.missing.some(m => m.id === id)) swSel.delete(id);
+    $("sw-list").replaceChildren(...(sw.missing.length ? sw.missing.map(m => {
+      const cb = h("input", {type: "checkbox", "aria-label": m.id}); cb.checked = swSel.has(m.id); cb.disabled = sw.installing;
+      cb.addEventListener("change", () => cb.checked ? swSel.add(m.id) : swSel.delete(m.id));
+      return h("label", {class: "disc", style: "cursor:pointer"}, cb, h("span", {class: "p mono"}, m.id), m.result ? h("span", {class: "tag" + (m.result === "已装好" ? " you" : "")}, m.result) : null);
+    }) : [h("div", {class: "muted small"}, sw.mine && sw.peer ? "对面装了的，本机都有了。" : "")]));
+    $("sw-install").disabled = sw.installing || !sw.missing.length; $("sw-all").hidden = !sw.missing.length;
+    $("sw-refresh").disabled = sw.exporting;
+    $("sw-msg").textContent = sw.installing ? `正在安装 ${sw.current}…（逐个进行）` : sw.exporting ? "正在清点本机，约十几秒…" : (sw.missing.length ? `对面有、本机没有的共 ${sw.missing.length} 个` : "");
+  }
+
+  $("conf-card").hidden = S.conflicts.length === 0;
+  $("conf").replaceChildren(...S.conflicts.map(p => h("div", {class: "disc"}, h("span", {class: "p mono", title: p}, p), h("button", {class: "link", onclick: () => act("/api/open", {path: p})}, "打开所在位置"))));
+  $("log").replaceChildren(...(S.log.length ? S.log.map(l => h("div", {}, new Date(l.t * 1000).toLocaleTimeString("zh-CN", {hour12: false}) + "　" + l.text)) : [h("div", {}, "还没有动态")]));
+}
+
+function renderItems(){
+  const box = $("items"); const seen = new Set();
+  for (const [kind, title] of GROUPS){
+    const list = S.items.filter(i => i.kind === kind);
+    let g = $("g-" + kind);
+    if (!g){ g = h("div", {id: "g-" + kind}, h("div", {class: "group-title"}, title), h("div", {class: "list"})); box.append(g); }
+    g.hidden = list.length === 0 && kind !== "folder";
+    const wrap = g.querySelector(".list");
+    if (kind === "folder" && list.length === 0){ if (!wrap.querySelector(".empty")) wrap.replaceChildren(h("div", {class: "empty muted small"}, "还没有文件夹。点上面的「添加文件夹」，或让工具从各软件的记录里找出你的项目。")); }
+    else wrap.querySelector(".empty")?.remove();
+    for (const it of list){
+      seen.add(it.id);
+      let row = $("it-" + it.id);
+      if (!row){ row = buildItem(it); wrap.append(row); }
+      updateItem(row, it);
+    }
+  }
+  for (const el of box.querySelectorAll(".item")) if (!seen.has(el.dataset.id)) el.remove();
+}
+function buildItem(it){
+  const sw = h("input", {type: "checkbox", "aria-label": "同步 " + it.label});
+  sw.addEventListener("change", () => toggleItem(it.id, sw));
+  return h("div", {class: "item", id: "it-" + it.id, "data-id": it.id},
+    h("div", {class: "head"},
+      h("span", {class: "sw"}, sw, h("span", {})),
+      h("div", {class: "body"},
+        h("div", {class: "name"}, h("span", {class: "lbl"}), h("span", {class: "pill st"}), h("span", {class: "small muted sz"})),
+        h("div", {class: "path", title: ""}), h("div", {class: "desc"})),
+      h("div", {class: "acts"},
+        h("button", {class: "link b-tree"}, "选择内容"),
+        h("button", {class: "link b-open"}, "打开位置"),
+        h("button", {class: "link danger b-rm"}, "移除"))),
+    h("div", {class: "bar", hidden: true}, h("i", {})),
+    h("div", {class: "err"}),
+    h("div", {class: "tree", hidden: true}));
+}
+function updateItem(row, it){
+  row.classList.toggle("avail", it.status === "available");
+  row.querySelector("input").checked = it.enabled;
+  row.querySelector(".lbl").textContent = it.label;
+  const [cls, text] = STATUS[it.status] || ["", it.status];
+  const st = row.querySelector(".st"); st.className = "pill st " + cls;
+  st.textContent = text + (it.pct != null ? ` ${it.pct}%` : "") + (it.need_bytes && it.pct != null ? ` · 还差 ${size(it.need_bytes)}` : "");
+  let sz = "";
+  if (it.status === "available") sz = it.peer_bytes ? `对面有 ${size(it.peer_bytes)} · ${it.peer_files} 个文件` : "";
+  else if (it.bytes != null) sz = `${size(it.bytes)} · ${it.files} 个文件`;
+  else if (!it.exists) sz = it.ghost ? "占位（空）" : "本机没有这个文件夹";
+  else sz = "计算中…";
+  if (it.custom) sz += ` · 已自定义 ${it.custom} 处`;
+  row.querySelector(".sz").textContent = sz;
+  const p = row.querySelector(".path"); p.textContent = it.path; p.title = it.path;
+  row.querySelector(".desc").textContent = it.desc + (it.never_note ? "　不传：" + it.never_note : "");
+  row.querySelector(".desc").hidden = !it.desc;
+  const bar = row.querySelector(".bar"); bar.hidden = it.pct == null; if (it.pct != null) bar.firstChild.style.width = it.pct + "%";
+  const err = row.querySelector(".err");
+  err.replaceChildren(...(it.status === "error" ? [h("div", {class: "note bad"}, it.error || "同步出错")] : it.errors ? [h("div", {class: "note"}, `有 ${it.errors} 个文件暂时没传成（多半是正被别的程序占用），稍后会自动重试。`)] : []));
+  row.querySelector(".b-tree").hidden = !it.exists; row.querySelector(".b-tree").onclick = () => toggleTree(it.id);
+  row.querySelector(".b-open").hidden = !it.exists && !it.ghost; row.querySelector(".b-open").onclick = () => act("/api/open", {path: it.path});
+  const rm = row.querySelector(".b-rm"); rm.hidden = it.kind !== "folder" || it.status === "available";
+  rm.onclick = async () => { if (await ask("从清单移除「" + it.label + "」？", [h("p", {}, "只是不再同步它。两台电脑磁盘上的文件都原样保留。")], "移除")) act("/api/remove", {id: it.id}); };
+}
+async function toggleItem(id, sw){
+  const it = S.items.find(i => i.id === id); const on = sw.checked;
+  if (!on){
+    if (!await ask("停止同步「" + it.label + "」？", [h("p", {}, "本机和对面的文件都原样保留，只是以后的改动不再互相传。")], "停止同步")){ sw.checked = true; return; }
+    return act("/api/enable", {id, on: false});
+  }
+  const body = []; let pathInput = null;
+  if (it.kind === "secret") body.push(h("div", {class: "note"}, "开启后，这台电脑的私钥会被复制到对面的电脑。传输全程加密，中转服务器看不到内容；但之后任何一台电脑丢失或被入侵，都等于这些私钥泄露。"));
+  if (it.status === "available" || !it.exists){
+    pathInput = h("input", {type: "text", value: it.path});
+    body.push(h("p", {}, it.peer_enabled ? `将把对面的「${it.label}」${it.peer_bytes ? "（" + size(it.peer_bytes) + "）" : ""}拉到本机这个位置：` : "本机还没有这个文件夹，将在这里新建："), pathInput,
+      h("p", {class: "small muted"}, "位置已按本机自动换算，一般不用改。各软件按原位置记录文件，改了位置它们可能找不到。"));
+  } else if (it.peer_enabled){
+    body.push(h("p", {}, `本机已有这个文件夹（${it.path}），对面也有。开启后两边内容会合并：各自独有的文件互相补齐，同名但内容不同的文件保留较新的，较旧的改名留在旁边。不会删除任何文件。`));
+  } else {
+    body.push(h("p", {}, `将开始同步 ${it.path}。对面的电脑打开同一项的开关后，两边开始互传。`));
+  }
+  if (!await ask("开启同步「" + it.label + "」", body, "开启")){ sw.checked = false; return; }
+  await act("/api/enable", {id, on: true, local_path: pathInput ? pathInput.value : null}, "已开启");
+}
+
+// ---------- 选择内容（目录树）----------
+async function toggleTree(id){
+  const box = $("it-" + id).querySelector(".tree");
+  if (!box.hidden){ box.hidden = true; return; }
+  box.hidden = false; openTree[id] = openTree[id] || new Set(); await loadTree(id);
+}
+async function loadTree(id){
+  const rels = ["", ...openTree[id]]; const data = {}; let waiting = false;
+  try {
+    for (const r of rels){ data[r] = await api(`/api/tree?id=${encodeURIComponent(id)}&rel=${encodeURIComponent(r)}`); waiting = waiting || data[r].waiting; }
+  } catch (e){ toast(e.message); return; }
+  treeData[id] = data;
+  const box = $("it-" + id)?.querySelector(".tree"); if (!box || box.hidden) return;
+  box.replaceChildren(h("div", {class: "small muted", style: "margin-bottom:4px"}, "打勾的会同步。取消勾选只是不再传它，两边已有的文件不会被删。"), treeLevel(id, ""));
+  if (waiting) setTimeout(() => { if (!box.hidden) loadTree(id); }, 1500);
+}
+function treeLevel(id, rel){
+  const d = treeData[id][rel]; if (!d) return h("ul", {});
+  const ul = h("ul", {});
+  if (!d.entries.length) ul.append(h("li", {class: "muted small"}, "（空）"));
+  for (const e of d.entries){
+    const on = e.state.startsWith("on");
+    const cb = h("input", {type: "checkbox", "aria-label": e.name});
+    cb.checked = on; cb.indeterminate = e.custom_below; cb.disabled = e.state === "off-never" || !e.plain;
+    cb.addEventListener("change", async () => {
+      try { await api("/api/rule", {id, rel: e.rel, on: cb.checked}); } catch (err){ toast(err.message); }
+      await loadTree(id); refresh();
+    });
+    const opened = openTree[id].has(e.rel);
+    const tw = h("span", {class: "tw"}, e.dir ? (opened ? "▾" : "▸") : "");
+    if (e.dir) tw.addEventListener("click", () => { opened ? openTree[id].delete(e.rel) : openTree[id].add(e.rel); loadTree(id); });
+    const li = h("li", {class: on ? "" : "off"},
+      h("div", {class: "n"}, tw, cb, h("span", {class: "nm", title: e.name}, (e.dir ? "📁 " : "") + e.name),
+        REASON[e.state] ? h("span", {class: "tag" + (e.state.endsWith("user") ? " you" : "")}, REASON[e.state]) : null,
+        !e.plain ? h("span", {class: "tag"}, "名字含特殊符号，不能单独勾选") : null,
+        h("span", {class: "sz"}, e.dir ? (e.size == null ? "计算中…" : `${size(e.size)} · ${e.files} 个文件`) : size(e.size))));
+    if (e.dir && opened) li.append(treeLevel(id, e.rel));
+    ul.append(li);
+  }
+  if (d.truncated) ul.append(h("li", {class: "muted small"}, "（这一层超过 800 项，只显示前 800）"));
+  return ul;
+}
+
+// ---------- 事件 ----------
+for (const id of ["c-host", "c-id"]) $(id).oninput = () => cloudDirty = true;
+$("r-host").addEventListener("input", () => {
+  if (!cloudDirty && !S?.cloud.enabled) $("c-host").value = $("r-host").value;
+});
+$("cloud-copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(S.cloud.command); toast("已复制，请在服务器终端粘贴并执行"); }
+  catch {   // 桌面程序里没有 window.prompt：用一个临时文本框复制
+    const x = h("textarea", {}, S.cloud.command); document.body.append(x); x.select();
+    const ok = document.execCommand("copy"); x.remove();
+    toast(ok ? "已复制，请在服务器终端粘贴并执行" : "复制失败，请展开命令手动复制");
+  }
+};
+$("c-show").onchange = () => {
+  $("c-pass").type = $("c-confirm").type = $("c-show").checked ? "text" : "password";
+};
+function clearCloudForm(){
+  cloudDirty = false;
+  $("c-pass").value = $("c-confirm").value = "";
+  const wasShowing = $("c-show").checked;
+  $("c-show").checked = false;
+  $("c-show").onchange();
+  // 明文框切回密码框时，先让两个输入框在展开状态下完成布局，
+  // 避免 Edge 在同一轮收起 details 后，再次展开时输入框仍为 0×0。
+  if (wasShowing) void $("cloud-settings").offsetHeight;
+  $("cloud-settings").open = false;
+  renderCloud();
+}
+$("c-save").onclick = async () => {
+  const password = $("c-pass").value, confirm = $("c-confirm").value;
+  if (password !== confirm) return toast("两次输入的云端密码不一样");
+  if (await act("/api/cloud", {enabled:true, host:$("c-host").value, device_id:$("c-id").value, password, confirm}, "已保存云端设置")) clearCloudForm();
+};
+$("c-off").onclick = async () => {
+  if (await ask("关闭本机云端存储？", [h("p", {}, "本机不再往云端传文件，也会忘记云端密码。请先保管好密码。电脑和服务器上的文件都会保留，两台电脑仍可通过中转互传。")], "关闭云端存储"))
+    if (await act("/api/cloud", {enabled:false}, "已关闭本机云端存储")) clearCloudForm();
+};
+for (const id of ["r-host", "r-port", "r-token", "r-id"]) $(id).addEventListener("input", () => formDirty = true);
+$("conn-toggle").onclick = () => { connTouched = true; connOpen = !connOpen; render(); };
+$("r-save").onclick = async () => { const r = await act("/api/relay", {host: $("r-host").value, port: $("r-port").value || 22067, token: $("r-token").value, id: $("r-id").value}, "中转设置已保存"); if (r) formDirty = false; };
+$("copy-code").onclick = async () => { try { await navigator.clipboard.writeText($("my-code").value); } catch { $("my-code").select(); document.execCommand("copy"); } toast("配对码已复制，贴到另一台电脑的同桥里"); };
+$("do-pair").onclick = async () => { const r = await act("/api/pair", {code: $("peer-code").value}); if (r){ formDirty = false; $("peer-code").value = ""; toast(`已登记「${r.name}」。请到那台电脑上点一下「接受」（如果它那边也贴了本机的配对码则不用）。`); } };
+$("unpair").onclick = async () => { if (await ask("解除配对？", [h("p", {}, "两台电脑不再互相同步。两边各自的文件都原样保留。")], "解除配对")) act("/api/unpair", {}); };
+$("sw-refresh").onclick = () => act("/api/software-refresh", {});
+$("sw-all").onclick = () => { for (const m of S.software.missing) swSel.add(m.id); render(); };
+$("sw-install").onclick = async () => {
+  const ids = [...swSel]; if (!ids.length) return toast("先勾选要安装的软件");
+  if (await ask(`在本机安装这 ${ids.length} 个软件？`, [h("p", {}, "会用 Windows 自带的 winget 逐个下载安装，过程中可能弹出系统的权限确认窗口。"), h("p", {class: "mono small"}, ids.join("\n"))], "开始安装")){ const r = await act("/api/software-install", {ids}); if (r) swSel.clear(); }
+};
+$("ghosts").onchange = e => act("/api/ghosts", {on: e.target.checked});
+if (desktop) {
+  const toggle = $("o-auto");
+  toggle.disabled = true;
+  desktop.getAutostart().then(on => { toggle.checked = on; toggle.disabled = false; })
+    .catch(() => toast("无法读取开机启动项"));
+  toggle.onchange = async () => {
+    const wanted = toggle.checked;
+    toggle.disabled = true;
+    try {
+      toggle.checked = await desktop.setAutostart(wanted);
+      if (toggle.checked !== wanted) toast("开机启动设置未生效");
+    } catch { toggle.checked = !wanted; toast("无法更改开机启动项"); }
+    finally { toggle.disabled = false; }
+  };
+  $("quit").closest(".opt").style.display = "none"; // 桌面端统一从托盘退出，避免误停复用的后台。
+} else {
+  $("o-auto").onchange = e => act("/api/option", {key: "autostart", value: e.target.checked});
+}
+$("o-safe").onchange = e => act("/api/option", {key: "db_safe_mode", value: e.target.checked});
+$("xa-auto").onchange = e => act("/api/option", {key:"xagent_enabled", value:e.target.checked});
+$("xa-now").onclick = async () => {
+  $("xa-now").disabled = true;
+  try {
+    const r = await act("/api/xagent-sync", {});
+    if (r) toast(`新增 ${r.xagent.created} 条，更新 ${r.xagent.updated} 条`);
+  } finally { $("xa-now").disabled = false; }
+};
+$("ctx-budget").onchange = e => act("/api/context-budget", {budget: Number(e.target.value)}, "已保存；已装好的钩子按新预算更新");
+$("ctx-prev").addEventListener("toggle", async () => {
+  if (!$("ctx-prev").open || $("ctx-proj").options.length) return;
+  $("ctx-proj").replaceChildren(h("option", {value: ""}, "正在找项目…"));
+  try {
+    const r = await api("/api/discover");
+    $("ctx-proj").replaceChildren(...r.folders.map(f => h("option", {value: f.path}, f.path + "（" + f.sources.join("、") + "）")));
+    if (!r.folders.length) $("ctx-proj").replaceChildren(h("option", {value: ""}, "没有找到各软件用过的项目"));
+  } catch (e){ toast(e.message); }
+});
+$("ctx-go").onclick = async () => {
+  const cwd = $("ctx-proj").value, tool = $("ctx-tool").value; if (!cwd) return toast("先选一个项目");
+  const names = {claude: "Claude Code", codex: "Codex", antigravity: "Antigravity"};
+  $("ctx-out").replaceChildren(h("div", {class: "muted small"}, "正在整理…"));
+  let r; try { r = await api(`/api/context-preview?cwd=${encodeURIComponent(cwd)}&tool=${tool}`); } catch (e){ $("ctx-out").replaceChildren(); return toast(e.message); }
+  const rows = r.sessions.map((s, i) => h("div", {class: "disc"}, h("span", {class: "tag"}, names[s.source]),
+    h("span", {class: "p", title: s.title}, `${i + 1}. ${s.title}`),
+    h("span", {class: "small muted"}, `${s.turns} 轮 · ` + (s.shown === s.turns ? "全文" : s.shown ? `最近 ${s.shown} 轮` : "未附上"))));
+  $("ctx-out").replaceChildren(
+    h("div", {class: "small"}, `给 ${names[tool]} 的开场资料：${r.chars.toLocaleString()} 字` + (tool === "claude" ? `（分 ${r.parts} 段送达）` : "") +
+      ` · 收进 ${r.sessions.length} 个会话` + (r.rules.length ? ` · 规则文件 ${r.rules.join("、")}` : "") + ` · 整理用时 ${r.took} 秒`),
+    h("div", {class: "small muted"}, `完整内容 ${r.full_chars.toLocaleString()} 字，在 ${r.full_path}`),
+    ...(r.errors.length ? [h("div", {class: "note"}, r.errors.join("；"))] : []),
+    h("div", {style: "max-height:260px;overflow:auto;margin-top:6px"}, ...rows),
+    h("details", {style: "margin-top:6px"}, h("summary", {}, "看原文"), h("pre", {class: "mono", style: "white-space:pre-wrap;max-height:360px;overflow:auto;background:var(--bg);padding:8px;border-radius:8px"}, r.text)));
+};
+$("o-name-save").onclick = () => act("/api/option", {key: "machine_name", value: $("o-name").value}, "已保存");
+$("quit").onclick = async () => { if (await ask("退出同桥？", [h("p", {}, "同步会停止，直到下次启动。")], "退出")){ try { await api("/api/quit", {}); } catch {} document.body.replaceChildren(h("main", {}, h("div", {class: "card"}, "同桥已退出。可以关掉这个页面了。"))); clearInterval(timer); } };
+$("add-folder").onclick = async () => {
+  toast("请在弹出的窗口里选择文件夹…");
+  let r; try { r = await api("/api/pick", {}); } catch (e){ return toast(e.message); }
+  if (!r.path) return;
+  const a = await act("/api/add", {path: r.path}); if (a) toast(`已加入「${a.item.label}」，打开它的开关即开始同步`);
+};
+$("discover").onclick = async () => {
+  const box = $("disc-box"); if (!box.hidden){ box.hidden = true; return; }
+  box.hidden = false; box.replaceChildren(h("div", {class: "muted small"}, "正在查看 Codex、Antigravity、Claude Code 的记录…"));
+  let r; try { r = await api("/api/discover"); } catch (e){ box.hidden = true; return toast(e.message); }
+  const rows = r.folders.map(f => { const b = h("button", {}, f.covered ? "已在清单里" : "加入"); b.disabled = !!f.covered;
+    b.onclick = async () => { const a = await act("/api/add", {path: f.path}); if (a){ b.textContent = "已在清单里"; b.disabled = true; } };
+    return h("div", {class: "disc"}, h("div", {class: "p", title: f.path}, h("b", {}, f.name), h("span", {class: "muted small"}, "　" + f.path)), h("span", {class: "tag"}, f.sources.join(" · ")), b); });
+  box.replaceChildren(h("div", {class: "small muted"}, r.folders.length ? `这些软件用过、本机上还在的项目文件夹共 ${r.folders.length} 个。加入后再到下面打开各自的开关。` : "没有找到。"), ...rows);
+};
+
+async function refresh(){ S = await api("/api/state"); render(); }
+const timer = setInterval(() => { if (!$("dlg").open) refresh().catch(() => {}); }, 2500);
+refresh().catch(e => toast(e.message));
+</script>
+</body>
+</html>

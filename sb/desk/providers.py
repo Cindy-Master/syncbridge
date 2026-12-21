@@ -1,0 +1,1443 @@
+"""对话台的两个工具接入：Claude Code（官方 Claude Agent SDK）、Codex（它自带的本机服务 app-server）。
+
+两边对上层是同一个样子：run_turn(...) 跑一轮，过程中通过 sink 报告
+  文字片段 sink.text_delta(key, 文本)
+  一条记录 sink.item(key, 种类, 文本, 附加数据, 状态)      同一个 key 再报一次就是更新
+  命令输出 sink.output_delta(key, 文本)
+  要确认   sink.approval(请求) → "accept" / "acceptForSession" / "decline" / "cancel"（会阻塞到用户点选）
+跑完返回 {"native_id": 原生会话编号, "error": 出错说明或 None}。
+权限不在这里模拟：工具自己要求确认的才转给用户，别的按工具本来的设置走。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import Future
+from contextlib import asynccontextmanager
+from functools import lru_cache
+from pathlib import Path
+from typing import get_args
+
+from . import handoff
+
+# 派活和取消仍走用户确认，不能因服务名相同就放行所有操作。
+_PASSIVE_TOOLS = ("thread_read", "thread_search", "delegate_capabilities", "task_status")
+FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+SHELL_TOOLS = {"Bash", "PowerShell"}
+
+_RANK = {"ask": 0, "edits": 1, "auto": 2, "full": 3}
+_LABELS = {"ask": "每次都问", "edits": "自动改文件", "auto": "自动审查", "full": "完全放开", "plan": "先出计划"}
+_LEGACY = {
+    "claude": {"default": "ask", "acceptEdits": "edits", "bypassPermissions": "full", "plan": "plan"},
+    "antigravity": {"default": "ask", "accept-edits": "edits", "auto": "auto", "plan": "plan"},
+    # Codex 原来只有 default，实际权限取决于本机配置。
+    "codex": {},
+}
+
+
+def tier_rank(tier: str) -> int | None:
+    """只比较四档。计划只能单独继承，工具默认和未知值也不能当作可比较的上限。"""
+    return _RANK.get(tier)
+
+
+def normalize_mode(provider: str, mode: str, *, legacy=False) -> str:
+    """旧值只在原工具内解释。新对话的 default 保留为沿用工具设置的标记。"""
+    # 旧库里只有 Claude 的 bypassPermissions 表示放开，不能把旧的无效字符串 full 变成授权。
+    if not legacy and (mode in _LABELS or mode == "default"):
+        return mode
+    return _LEGACY.get(provider, {}).get(mode, "default")
+
+
+def _tier_rows(notes, unsupported):
+    return [{"id": key, "label": label, "supported": key not in unsupported,
+             "note": unsupported.get(key, notes.get(key, ""))} for key, label in _LABELS.items()]
+
+
+def _claude_has_auto():
+    # 各版本的 Python SDK 共用这个 Literal，不能根据另一台机器的 CLI 版本猜测。
+    try:
+        from claude_agent_sdk.types import PermissionMode
+    except ImportError:
+        return False
+    return "auto" in get_args(PermissionMode)
+
+
+_CLAUDE_MODES = {"ask": "default", "edits": "acceptEdits", "auto": "auto",
+                 "full": "bypassPermissions", "plan": "plan"}
+_NO_CLAUDE_AUTO = "当前 Claude SDK 未声明 auto，退回每次都问。"
+
+
+def command_rows(entries):
+    """各家可能只给名字，也可能带描述。清单只当数据，不执行其中的内容。"""
+    rows = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        name = entry["name"].strip().lstrip("/")
+        if not name or any(c.isspace() for c in name):
+            continue
+        desc = entry.get("description")
+        rows[name] = {"name": name, "description": desc if isinstance(desc, str) else ""}
+    return list(rows.values())
+
+
+def _tokens(**fields):
+    # 只接收前端可以精确表示的计数。缺失和实际报告的 0 有不同含义。
+    return {k: v for k, v in fields.items()
+            if type(v) is int and (1 if k == "window" else 0) <= v < 2**53}
+
+
+def _claude_usage(result, snapshot, model):
+    raw = getattr(result, "usage", None)
+    raw = raw if isinstance(raw, dict) else {}
+    usage = _tokens(input=raw.get("input_tokens"), output=raw.get("output_tokens"),
+                    cached=raw.get("cache_read_input_tokens"), written=raw.get("cache_creation_input_tokens"))
+    # 一轮可能有多次模型调用。只用最后一条主助手消息估算当前占用。
+    if not snapshot and getattr(result, "num_turns", None) == 1:
+        snapshot = raw
+    # 一次响应内有多次迭代时，汇总值可能重复包含同一份上下文。
+    if isinstance(snapshot.get("iterations"), list):
+        snapshot = next((s for s in reversed(snapshot["iterations"])
+                         if isinstance(s, dict) and s.get("type") == "message"), snapshot)
+    if isinstance(snapshot, dict) and "input_tokens" in snapshot:
+        counts = [snapshot.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens",
+                                               "cache_read_input_tokens", "output_tokens")]
+        if all(type(n) is int and n >= 0 for n in counts):
+            usage.update(_tokens(used=sum(counts)))
+    models = getattr(result, "model_usage", None)
+    if isinstance(models, dict):
+        entry = models.get(model) if isinstance(model, str) else None
+        if entry is None and len(models) == 1:
+            entry = next(iter(models.values()))
+        if isinstance(entry, dict):
+            usage.update(_tokens(window=entry.get("contextWindow")))
+    return usage
+
+
+def _codex_usage(st, report):
+    if not isinstance(report, dict) or not isinstance(report.get("last"), dict):
+        return
+    last, total = report["last"], report.get("total")
+    # total 跨轮累计。首条和计数重置时只加 last，之后只加增量，重复通知不重计。
+    previous = st.setdefault("usage_previous", {})
+    counts = st.setdefault("usage_counts", {})
+    for key, field in (("input", "inputTokens"), ("output", "outputTokens"), ("cached", "cachedInputTokens")):
+        value = last.get(field)
+        cumulative = total.get(field) if isinstance(total, dict) else None
+        if type(value) is not int or value < 0:
+            continue
+        if type(cumulative) is int and cumulative >= value:
+            delta = cumulative - previous[key] if key in previous and cumulative >= previous[key] else value
+            counts[key] = counts.get(key, 0) + delta
+            previous[key] = cumulative
+        else:
+            counts[key] = value
+            previous.pop(key, None)
+    st["sink"].usage = _tokens(**counts, used=last.get("totalTokens"), window=report.get("modelContextWindow"))
+
+
+class _SubagentSink:
+    """只写入主对话。原生子代理没有独立的发送、授权或会话入口。"""
+
+    def __init__(self, sink, agent_id, name):
+        self.sink = sink
+        self.data = {"subagent": {"id": agent_id, "name": name or agent_id}}
+        self.prefix = f"sub:{agent_id}:"
+
+    def item(self, key, kind, text=None, data=None, status="done"):
+        self.sink.item(self.prefix + key, kind, text, {**(data or {}), **self.data}, status)
+
+    def text_delta(self, key, text):
+        self.sink.text_delta(self.prefix + key, text, self.data)
+
+    def output_delta(self, key, text):
+        self.sink.output_delta(self.prefix + key, text)
+
+    def approval(self, req):
+        return self.sink.approval({**req, "data": self.data})
+
+
+def _servers(mcp):
+    if not mcp:
+        return {}
+    return {**mcp.get("servers", {}), "syncbridge": {
+        "type": "stdio", "command": mcp["command"], "args": mcp["args"]}}
+
+
+@lru_cache(maxsize=4)
+def _claude_suggestions_supported(exe):
+    try:
+        help_text = subprocess.check_output([exe, "--help"], timeout=8, stderr=subprocess.DEVNULL,
+                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return b"--prompt-suggestions" in help_text
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+_SUGGEST_TIMEOUT = 15
+_EXIT_GRACE = 5
+
+
+def _kill_at(deadline):
+    # 给强制结束后的 wait 和线程收尾留出时间，即使调用方指定了较短的总超时。
+    now = time.monotonic()
+    return min(now + _EXIT_GRACE, deadline - min(1, max(0, deadline - now) / 4))
+
+
+_CLAUDE_FRAME_TYPES = frozenset({
+    "system", "assistant", "user", "result", "prompt_suggestion", "stream_event",
+    "control_request", "control_response", "control_cancel_request", "keep_alive",
+    "rate_limit_event", "tool_progress", "tool_use_summary", "auth_status", "status",
+})
+
+
+def _suggest_trace(sink, enabled, resume):
+    if os.environ.get("SYNCBRIDGE_DEBUG_SUGGEST") != "1" or sys.stderr is None:
+        return None
+    start = time.monotonic()
+
+    def trace(message):
+        try:
+            print(f"[claude-suggest +{time.monotonic() - start:.3f}s] {message}", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass  # 诊断输出不可用不应影响对话。
+
+    get_setting = getattr(getattr(sink, "desk", None), "suggestions_enabled", None)
+    setting = bool(get_setting()) if callable(get_setting) else "unknown"
+    trace(f"setting={setting} resume={bool(resume)} enabled={enabled}")
+    return trace
+
+
+def _claude_transport(options, suggest, received, trace):
+    # 0.2.198 的 parse_message 跳过未知帧。使用 SDK 自己的传输和权限设置，
+    # 只截取原始建议，其余消息仍由 SDK 处理，包括所有权限请求。
+    try:
+        from claude_agent_sdk._internal.permissions import configure_can_use_tool
+        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+    except ImportError:
+        if trace:
+            trace("custom_transport=unavailable")
+        return {}
+
+    class SuggestionTransport(SubprocessCLITransport):
+        enabled = False
+
+        def _build_command(self):
+            # connect 已解析并校验实际可执行文件。在这里检查，避免预查和启动用的路径不同。
+            exe = self._cli_path
+            if suggest and exe and os.path.isabs(exe) and _claude_suggestions_supported(exe):
+                configured.extra_args["prompt-suggestions"] = "true"
+            cmd = super()._build_command()
+            self.enabled = "--prompt-suggestions" in cmd
+            if self.enabled and "--print" not in cmd and "-p" not in cmd:
+                cmd.append("--print")
+            if trace:
+                trace(f"cli={exe!r} --prompt-suggestions={self.enabled} print={'--print' in cmd or '-p' in cmd}")
+            return cmd
+
+        async def read_messages(self):
+            seen = set()
+            try:
+                async for frame in super().read_messages():
+                    kind = frame.get("type")
+                    if trace:
+                        # 只列协议类型，不打印完整命令行、任意未知字符串或消息内容。
+                        label = kind if isinstance(kind, str) and kind in _CLAUDE_FRAME_TYPES else "other"
+                        if label not in seen or label in ("result", "prompt_suggestion"):
+                            trace(f"frame={label}")
+                            seen.add(label)
+                    if kind == "prompt_suggestion":
+                        if self.enabled and suggest and not frame.get("parent_tool_use_id"):
+                            suggest(frame.get("suggestion"))
+                            received.set()
+                        continue
+                    yield frame
+            finally:
+                if trace:
+                    trace("reader=closed")
+                received.set()
+
+    configured = configure_can_use_tool(options)
+    transport = SuggestionTransport(prompt="", options=configured)
+    return {"transport": transport}
+
+
+# ======================================================================
+# Claude Code
+# ======================================================================
+class _ClaudeSession:
+    """停止和强杀都回到 SDK 所在的循环，不能在别的任务里拆它的上下文。"""
+
+    def __init__(self, client):
+        self.client = client
+        self.loop = asyncio.get_running_loop()
+        self.done = threading.Event()
+        self.task = asyncio.current_task()
+        self.process = None
+        self.stopping = False
+
+    def child(self):
+        return getattr(getattr(self.client, "_transport", None), "_process", None)
+
+    def stop(self, kill_at):
+        if self.done.is_set():
+            return
+        self.stopping = True
+        self.process = self.process or self.child()
+        if self.task:
+            self.task.cancel()
+        self.loop.call_later(max(0, kill_at - time.monotonic()), self.kill)
+
+    def kill(self):
+        process = self.process or self.child()
+        if process is not None and process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+
+
+_CLAUDE_BUSY = ("这个对话的 Claude Code 原会话正在别的窗口里开着（比如终端里的 Claude Code）。两边同时写，"
+                "这里的消息会落到被丢下的分支上，那边和这里之后都看不到。请先在那边退出这个会话或关掉那个窗口，"
+                "再在这里重发；这条消息已经留在对话里。")
+
+
+def _process_started(pid: int) -> str:
+    """Windows 上进程的创建时间（FILETIME 整数，和 Claude Code 记的 procStart 是同一个数）；进程不在了返回空。"""
+    if os.name != "nt" or not isinstance(pid, int) or pid <= 0:
+        return ""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    k.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION：只查，不能动它
+    if not h:
+        return ""
+    try:
+        code = wintypes.DWORD()
+        if not k.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:   # 259 = 还在运行
+            return ""
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(h, *(ctypes.byref(x) for x in times)):
+            return ""
+        return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+    finally:
+        k.CloseHandle(h)
+
+
+def claude_session_open_elsewhere(session_id: str, base: Path | None = None) -> int | None:
+    """Claude Code 每个进程在 ~/.claude/sessions/<pid>.json 里登记自己开着的会话（sessionId、procStart）。
+    进程还活着、启动时间也对得上才算开着，免得进程号被别的程序复用时误判。返回那个进程号。"""
+    if not session_id:
+        return None
+    if base is None:
+        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    try:
+        files = list(base.glob("*.json"))
+    except OSError:
+        return None
+    for f in files:
+        try:
+            d = json.loads(f.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict) or d.get("sessionId") != session_id:
+            continue
+        if str(d.get("entrypoint") or "").startswith("sdk"):
+            continue   # 用 SDK 起的进程（包括对话台自己刚结束、还在退出的那个）也会登记；只认用户开着的窗口
+        pid, start = d.get("pid"), str(d.get("procStart") or "")
+        if isinstance(pid, int) and pid != os.getpid() and start and _process_started(pid) == start:
+            return pid
+    return None
+
+
+class ClaudeAdapter:
+    name = "claude"
+    MODES = [("default", "按 Claude 的默认设置"), *_LABELS.items()]
+
+    @staticmethod
+    def tiers():
+        return _tier_rows({"ask": "使用 Claude 默认审批规则，部分只读操作无需确认。",
+                           "auto": "由 Claude 审查，能否使用还取决于模型和设置。",
+                           "full": "跳过常规审批，仍受 Claude 自身限制。"},
+                          {} if _claude_has_auto() else {"auto": _NO_CLAUDE_AUTO})
+
+    def __init__(self):
+        self._live: dict[str, tuple] = {}   # 对话编号 → (事件循环, 客户端)
+        self._tails = {}  # 已答完、仅等建议的 SDK 客户端。新一轮续接前先关掉旧进程。
+        self._lock = threading.Lock()
+        self._sessions = set()
+        self._shutdown = False
+        self._commands = []
+        self.commands_version = 0
+        self._catalog_lock = threading.Lock()
+        self._catalog = None
+
+    def commands(self):
+        return self._commands
+
+    def supports_compact(self, native_id):
+        return True
+
+    @staticmethod
+    def available() -> tuple[bool, str]:
+        try:
+            import claude_agent_sdk  # noqa: F401
+        except ImportError:
+            return False, "没装 Claude Agent SDK：运行 python -m pip install --user claude-agent-sdk"
+        return True, ""
+
+    async def _model_info(self):
+        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+        # 只取 initialize，不发 query，不加载工作区设置或挂接项目工具。
+        with tempfile.TemporaryDirectory() as cwd:
+            opts = ClaudeAgentOptions(cwd=cwd, setting_sources=[],
+                                      extra_args={"no-session-persistence": None, "strict-mcp-config": None})
+            async with self._connect(ClaudeSDKClient(options=opts)) as client:
+                return (await client.get_server_info() or {}).get("models") or []
+
+    @staticmethod
+    def _model_rows(info, levels):
+        rows = {name: {"id": name, "label": name.title()} for name in ("opus", "sonnet", "haiku")}
+        default = ""
+        for item in info:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("value")
+            if not isinstance(name, str) or not name:
+                continue
+            if name == "default":
+                default = item.get("resolvedModel")
+                continue
+            row = rows.setdefault(name, {"id": name, "label": item.get("displayName") or name})
+            offered = item.get("supportedEffortLevels")
+            if item.get("supportsEffort") and isinstance(offered, list):
+                row["efforts"] = [v for v in levels if v in offered]
+        if default:
+            match = next((m.get("value") for m in info if isinstance(m, dict)
+                          and m.get("value") in rows and default in (m.get("value"), m.get("resolvedModel"))), None)
+            if match:
+                rows[match]["default"] = True
+        return list(rows.values())
+
+    def models(self) -> list[dict]:
+        with self._catalog_lock:
+            if self._catalog and time.monotonic() < self._catalog[0]:
+                return self._catalog[1]
+            try:
+                from claude_agent_sdk.types import EffortLevel
+                info = asyncio.run(asyncio.wait_for(self._model_info(), 12))
+                rows = self._model_rows(info, get_args(EffortLevel))
+            except Exception:
+                rows = self._model_rows([], ())
+            self._catalog = time.monotonic() + 300, rows
+            return rows
+
+    def run_turn(self, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
+                 mcp=None, attachments=None, compact=False, effort="") -> dict:
+        previous = self._tails.get(thread_id)
+        if previous:
+            stop, worker = previous
+            stop.set()
+            worker.join(timeout=25)  # SDK 自身的退出清理有约 20 秒的最坏上限。
+            if worker.is_alive():
+                raise RuntimeError("Claude 上一轮进程还在退出，请稍后重试")
+        if native_id and claude_session_open_elsewhere(native_id):
+            raise RuntimeError(_CLAUDE_BUSY)   # 和 Codex 的「active writer」一样：宁可停下说清楚，不让这一轮悄悄丢掉
+        args = (thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
+                mcp, attachments or [], compact, effort)
+        if native_id and not compact and getattr(sink, "suggest", None):
+            # SDK 的读任务和退出清理必须留在原事件循环。回答结束即可交还 Desk，
+            # 让异步到达的建议仍有读者，同时不让下一条用户消息排队等预测。
+            answer = Future()
+
+            def run():
+                try:
+                    try:
+                        result = asyncio.run(self._run(*args, answer=answer))
+                    finally:
+                        self._live.pop(thread_id, None)
+                        with self._lock:
+                            self._tails.pop(thread_id, None)
+                    if not answer.done():
+                        answer.set_result(result)
+                except BaseException as exc:
+                    if not answer.done():
+                        answer.set_exception(exc)
+
+            threading.Thread(target=run, daemon=True).start()
+            return answer.result()
+        try:
+            return asyncio.run(self._run(*args))
+        finally:
+            self._live.pop(thread_id, None)
+
+    def steer(self, thread_id, text, attachments=None) -> bool:
+        """往正在跑的这一轮里插话：Claude Code 等手上这个工具调用做完就读到（priority=next，不打断工具）。"""
+        live = self._live.get(thread_id)
+        if not live:
+            return False
+        loop, client = live
+        atts = attachments or []
+        files = [a for a in atts if a.get("kind") != "image"]
+        if files:
+            text += "\n\n用户附上了这些文件（需要时直接读取）：\n" + "\n".join(f"- {a['name']}：{a['path']}" for a in files)
+        try:
+            asyncio.run_coroutine_threadsafe(
+                client.query(_with_images(text, [a for a in atts if a.get("kind") == "image"], priority="next")), loop).result(timeout=15)
+            return True
+        except Exception:
+            return False
+
+    def interrupt(self, thread_id) -> bool:
+        live = self._live.get(thread_id)
+        if not live:
+            return False
+        loop, client = live
+        asyncio.run_coroutine_threadsafe(client.interrupt(), loop)
+        return True
+
+    @asynccontextmanager
+    async def _connect(self, client):
+        session = _ClaudeSession(client)
+        with self._lock:
+            if self._shutdown:
+                raise RuntimeError("Claude interrupted")
+            self._sessions.add(session)
+        try:
+            try:
+                async with client as connected:
+                    # SDK 在 disconnect 时会清空 _transport，先保存它启动的进程对象。
+                    session.process = session.child()
+                    try:
+                        yield connected
+                    finally:
+                        session.task = None  # __aexit__ 会 await disconnect()，不要再取消。
+            except asyncio.CancelledError:
+                if not session.stopping:
+                    raise
+                raise RuntimeError("Claude interrupted") from None
+            finally:
+                session.task = None
+                process = session.process or session.child()
+                if process is not None and process.returncode is None:
+                    await process.wait()
+        finally:
+            with self._lock:
+                self._sessions.remove(session)
+                session.done.set()
+
+    def shutdown(self, deadline):
+        kill_at = _kill_at(deadline)
+        with self._lock:
+            self._shutdown = True
+            sessions = list(self._sessions)
+            tails = list(self._tails.values())
+            for stop, _ in tails:
+                stop.set()
+            for session in sessions:
+                session.loop.call_soon_threadsafe(session.stop, kill_at)
+        for session in sessions:
+            if not session.done.wait(max(0, deadline - time.monotonic())):
+                raise TimeoutError("Claude 客户端还没退出")
+        for _, worker in tails:
+            worker.join(max(0, deadline - time.monotonic()))
+            if worker.is_alive():
+                raise TimeoutError("Claude 建议线程还没退出")
+
+    async def _run(self, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
+                   mcp, attachments, compact, effort="", *, answer=None) -> dict:
+        from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
+                                      PermissionResultDeny, ResultMessage, StreamEvent, SystemMessage, TextBlock,
+                                      ToolResultBlock, ToolUseBlock, UserMessage)
+        prompt = user_text
+        ctx = handoff.as_text(history, tools_used) if history else ""
+        if ctx:
+            prompt = f"{ctx}\n\n[用户这一次的消息]\n{user_text}"
+        files = [a for a in attachments if a.get("kind") != "image"]
+        if files:
+            prompt += "\n\n用户附上了这些文件（需要时直接读取）：\n" + "\n".join(f"- {a['name']}：{a['path']}" for a in files)
+
+        names, parents, mcp_calls = {}, {}, {}
+
+        def agent_sink(parent):
+            return _SubagentSink(sink, parent, names.get(parent)) if parent else sink
+
+        async def can_use_tool(tool, args, context):
+            req = {"tool": tool, "title": getattr(context, "title", None) or tool,
+                   "detail": _tool_detail(tool, args), "reason": getattr(context, "decision_reason", None) or ""}
+            parent = (parents.get(getattr(context, "tool_use_id", None))
+                      or getattr(context, "parent_tool_use_id", None) or getattr(context, "agent_id", None))
+            decision = await asyncio.to_thread(agent_sink(parent).approval, req)
+            if decision in ("accept", "acceptForSession"):
+                ups = list(getattr(context, "suggestions", None) or []) if decision == "acceptForSession" else None
+                return PermissionResultAllow(updated_input=args, updated_permissions=ups)
+            return PermissionResultDeny(message="用户拒绝了这个操作", interrupt=decision == "cancel")
+
+        extra = {}
+        # 权限请求可能先于 AssistantMessage。PreToolUse 只记录归属，不返回任何权限决定。
+        try:
+            from claude_agent_sdk import HookMatcher
+        except ImportError:
+            pass
+        else:
+            async def remember_agent(event, tool_use_id, context):
+                agent = event.get("agent_id")
+                key = event.get("tool_use_id") or tool_use_id
+                if agent and key:
+                    parents.setdefault(key, agent)
+                    names.setdefault(agent, event.get("agent_type"))
+                return {}
+
+            extra["hooks"] = {"PreToolUse": [HookMatcher(hooks=[remember_agent])]}
+        import warnings
+        try:  # 查询工具放进白名单、不经确认回调，正是这里想要的；SDK 对此的提醒不用打出来
+            from claude_agent_sdk import CanUseToolShadowedWarning
+            warnings.filterwarnings("ignore", category=CanUseToolShadowedWarning)
+        except ImportError:
+            pass
+        if mcp:
+            # 查询和签收结果不用逐次确认
+            extra["mcp_servers"] = _servers(mcp)
+            extra["allowed_tools"] = ["mcp__syncbridge__" + name for name in _PASSIVE_TOOLS]
+            if mcp.get("hidden_skills"):
+                extra["settings"] = json.dumps({"skillOverrides": dict.fromkeys(mcp["hidden_skills"], "off")})
+        if attachments:
+            extra["add_dirs"] = sorted({str(Path(a["path"]).parent) for a in attachments})
+        tier = normalize_mode(self.name, mode)
+        if tier == "auto" and not _claude_has_auto():
+            tier = "ask"
+            sink.item("permission-mode", "notice", _NO_CLAUDE_AUTO)
+        if effort:
+            extra["effort"] = effort
+        opts = ClaudeAgentOptions(cwd=cwd, model=model or None, resume=native_id or None,
+                                  permission_mode=_CLAUDE_MODES.get(tier, "default"), can_use_tool=can_use_tool,
+                                  include_partial_messages=True, setting_sources=["user", "project", "local"],
+                                  # 中途插话时，一轮会有不止一个「结束」：等所有发出的消息都答完、Claude 空下来才算这一轮结束
+                                  wait_for_background_agents=True, **extra)
+        session = native_id or ""
+        error = None
+        boundary = None
+        result_text = ""
+        text_seq: dict[tuple, int] = {}      # 每条助手消息里第几段文字（流式片段与最终消息对上号）
+        stream_block: dict[tuple, str] = {}
+        final_seq: dict[tuple, int] = {}
+        received = asyncio.Event()
+        suggest = getattr(sink, "suggest", None) if answer is not None else None
+        trace = _suggest_trace(sink, bool(suggest), native_id)
+        transport = _claude_transport(opts, suggest, received, trace) if suggest or trace else {}
+        completed = False
+        async with self._connect(ClaudeSDKClient(options=opts, **transport)) as client:
+            self._live[thread_id] = (asyncio.get_running_loop(), client)
+            # 复用握手结果补齐描述，不另起会话，也不发探测消息。
+            try:
+                info = await client.get_server_info() or {}
+                details = {c["name"]: c for c in command_rows(info.get("commands"))}
+            except Exception:
+                details = {}  # 旧版 SDK 可能不提供握手信息，仍可从 init 取名字。
+            if details:
+                self._commands = list(details.values())
+                self.commands_version += 1
+            images = [a for a in attachments if a.get("kind") == "image"]
+            if images:
+                await client.query(_with_images(prompt, images))
+            else:
+                await client.query(prompt)
+            currents = {}
+            snapshot, snapshot_id, snapshot_model = {}, None, None
+            async for msg in client.receive_response():
+                parent = getattr(msg, "parent_tool_use_id", None)
+                target = agent_sink(parent)
+                current = currents.get(parent, "")
+                if isinstance(msg, SystemMessage):
+                    if msg.subtype == "task_started":
+                        tool_id = msg.data.get("tool_use_id")
+                        if tool_id and msg.data.get("task_id"):
+                            names[msg.data["task_id"]] = names.get(tool_id) or msg.data.get("description")
+                    session = (msg.data or {}).get("session_id") or session
+                    if msg.subtype == "init" and "slash_commands" in msg.data:
+                        rows = command_rows(msg.data["slash_commands"])
+                        self._commands = [details.get(c["name"], c) for c in rows]
+                        self.commands_version += 1
+                    elif msg.subtype == "compact_boundary":
+                        boundary = msg.data.get("compact_metadata") or {}
+                elif isinstance(msg, StreamEvent):
+                    ev = msg.event or {}
+                    t = ev.get("type")
+                    if t == "message_start":
+                        message = ev.get("message") or {}
+                        currents[parent] = message.get("id") or current
+                        if not parent:
+                            snapshot_id, snapshot_model = currents[parent], message.get("model")
+                            snapshot = dict(message["usage"]) if isinstance(message.get("usage"), dict) else {}
+                    elif not parent and t == "message_delta" and isinstance(ev.get("usage"), dict):
+                        snapshot.update({k: v for k, v in ev["usage"].items() if v is not None})
+                    elif t == "content_block_start" and (ev.get("content_block") or {}).get("type") == "tool_use":
+                        if parent:
+                            parents[ev["content_block"]["id"]] = parent
+                    elif t == "content_block_start" and (ev.get("content_block") or {}).get("type") == "text":
+                        n = text_seq.get((parent, current), 0)
+                        text_seq[parent, current] = n + 1
+                        stream_block[parent, current, ev.get("index")] = f"text:{current}:{n}"
+                    elif t == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
+                        key = stream_block.get((parent, current, ev.get("index")))
+                        if key:
+                            target.text_delta(key, ev["delta"].get("text", ""))
+                elif isinstance(msg, AssistantMessage):
+                    mid = msg.message_id or current
+                    if not parent:
+                        if snapshot_id != mid:
+                            snapshot, snapshot_id, snapshot_model = {}, mid, None
+                        snapshot_model = getattr(msg, "model", None) or snapshot_model
+                        if isinstance(getattr(msg, "usage", None), dict):
+                            snapshot.update({k: v for k, v in msg.usage.items() if v is not None})
+                    for block in msg.content:
+                        if isinstance(block, TextBlock) and block.text.strip():
+                            # Claude Code 会把一条助手消息拆成几次推送：序号按消息累计，才和流式片段对得上
+                            n = final_seq.get((parent, mid), 0)
+                            final_seq[parent, mid] = n + 1
+                            target.item(f"text:{mid}:{n}", "assistant", block.text, status="done")
+                        elif isinstance(block, ToolUseBlock):
+                            if parent:
+                                parents[block.id] = parent
+                            if block.name.startswith("mcp__"):
+                                mcp_calls[block.id] = block.name.split("__", 2)[1]
+                            if block.name in ("Agent", "Task"):
+                                names[block.id] = (block.input.get("name") or block.input.get("subagent_type")
+                                                   or block.input.get("description") or block.name)
+                            kind = "file_change" if block.name in FILE_TOOLS else "command"
+                            data = {"tool": block.name}
+                            if kind == "file_change":
+                                p = block.input.get("file_path") or block.input.get("notebook_path") or ""
+                                data["paths"] = [p] if p else []
+                            else:
+                                data["command"] = _tool_detail(block.name, block.input)
+                            target.item(f"tool:{block.id}", kind, _tool_detail(block.name, block.input), data, "running")
+                elif isinstance(msg, UserMessage):
+                    if not isinstance(msg.content, list):
+                        continue
+                    for block in msg.content:
+                        if isinstance(block, ToolResultBlock):
+                            out = block.content if isinstance(block.content, str) else "\n".join(
+                                c.get("text", "") for c in (block.content or []) if isinstance(c, dict))
+                            if block.is_error and block.tool_use_id in mcp_calls:
+                                out = "MCP 服务调用失败：" + mcp_calls[block.tool_use_id]
+                            owner = agent_sink(parent or parents.get(block.tool_use_id))
+                            owner.item(f"tool:{block.tool_use_id}", None, None,
+                                       {"output": (out or "")[-20_000:], "exit_code": 1 if block.is_error else 0},
+                                       "error" if block.is_error else "done")
+                elif isinstance(msg, ResultMessage):
+                    sink.usage = _claude_usage(msg, snapshot, snapshot_model)
+                    completed = True
+                    session = msg.session_id or session
+                    result_text = msg.result or ""
+                    # 以最后一个结果为准（插话时前面一段可能被切断）
+                    error = (msg.result or "; ".join(map(str, msg.errors or [])) or (msg.subtype or "出错")) if msg.is_error else None
+            if (suggest and transport and transport["transport"].enabled and completed
+                    and not error and not received.is_set()):
+                self._live.pop(thread_id, None)
+                stop = threading.Event()
+                with self._lock:
+                    if self._shutdown:
+                        raise RuntimeError("Claude interrupted")
+                    self._tails[thread_id] = (stop, threading.current_thread())
+                if trace:
+                    trace("answer=complete waiting_for_suggestion")
+                answer.set_result({"native_id": session, "error": None})
+                deadline = time.monotonic() + _SUGGEST_TIMEOUT
+                cancelled = getattr(sink, "cancelled", None)
+                desk = getattr(sink, "desk", None)
+                while not received.is_set():
+                    if (stop.is_set() or (isinstance(cancelled, threading.Event) and cancelled.is_set())
+                            or getattr(desk, "closing", False) is True):
+                        if trace:
+                            trace("wait=cancelled")
+                        break
+                    if time.monotonic() >= deadline:
+                        if trace:
+                            trace("wait=timeout")
+                        break
+                    try:
+                        await asyncio.wait_for(received.wait(), timeout=0.1)
+                    except asyncio.TimeoutError:
+                        continue
+        if compact and not error:
+            # 消息太少时 SDK 也可能返回 success，只有手动压缩边界能证明执行过。
+            if boundary is None or boundary.get("trigger") == "auto":
+                return {"notice": "未确认压缩完成：" + (result_text[:500] or "没有收到 compact_boundary")}
+            tokens = boundary.get("pre_tokens")
+            detail = f"，压缩前 {tokens} tokens" if isinstance(tokens, int) else ""
+            return {"notice": f"Claude Code 已压缩上下文（compact_boundary{detail}）"}
+        return {"native_id": session, "error": error}
+
+
+async def _with_images(prompt: str, images: list[dict], priority: str | None = None):
+    """把图片作为图片内容块和文字一起发给 Claude（流式输入）。priority="next" 表示插进正在跑的这一轮。"""
+    import base64
+    content = []
+    for a in images:
+        data = base64.b64encode(Path(a["path"]).read_bytes()).decode("ascii")
+        content.append({"type": "image", "source": {"type": "base64", "media_type": a.get("mime") or "image/png", "data": data}})
+    content.append({"type": "text", "text": prompt})
+    msg = {"type": "user", "message": {"role": "user", "content": content if images else prompt}, "parent_tool_use_id": None}
+    if priority:
+        msg["priority"] = priority
+    yield msg
+
+
+def _codex_inputs(text: str, attachments) -> list[dict]:
+    inputs = [{"type": "text", "text": text, "text_elements": []}]
+    for a in attachments or []:
+        if a.get("kind") == "image":
+            inputs.append({"type": "localImage", "path": a["path"]})
+        else:
+            inputs.append({"type": "mention", "name": a["name"], "path": a["path"]})
+    return inputs
+
+
+def _tool_detail(tool: str, args: dict) -> str:
+    if tool == "AskUserQuestion" and isinstance(args.get("questions"), list):
+        return "\n".join(q["question"] for q in args["questions"]
+                         if isinstance(q, dict) and isinstance(q.get("question"), str))[:2000] or tool
+    if tool == "mcp__syncbridge__delegate_task":
+        target = args.get("provider") or "未指定工具"
+        model = args.get("model") or "默认模型"
+        return f"派给 {target}（{model}），共用当前项目目录。\n{args.get('task', '')}"
+    if tool == "mcp__syncbridge__task_cancel":
+        return f"停下子任务 {args.get('task_id', '')}"
+    if tool in SHELL_TOOLS:
+        return str(args.get("command") or "")
+    if tool in FILE_TOOLS:
+        return f"{tool} {args.get('file_path') or args.get('notebook_path') or ''}".strip()
+    for k in ("file_path", "path", "pattern", "url", "query", "description", "prompt"):
+        if isinstance(args.get(k), str):
+            return f"{tool} {args[k][:200]}"
+    return tool
+
+
+# ======================================================================
+# Codex
+# ======================================================================
+_CODEX_BUSY = ("这个对话的 Codex 原会话正在别的程序里打开（比如 Codex 桌面版），同一个会话同一时间只能由一个程序写。"
+               "请先在那边关掉这个会话，再在这里重发；这条消息已经留在对话里。")
+
+
+def _exe_gone(rpc) -> bool:
+    exe = getattr(rpc, "exe", None)
+    return isinstance(exe, str) and not os.path.exists(exe)
+
+
+class _RpcError(RuntimeError):
+    def __init__(self, name, error):
+        self.code = error.get("code")
+        super().__init__(f"{name}：{error.get('message', error)}")
+
+
+class _Rpc:
+    """按行收发 JSON-RPC。先登记子进程，再由驱动做初始化握手。"""
+
+    def __init__(self, exe: str | list[str], name="Codex"):
+        self.name = name
+        self.exe = exe
+        cmd = exe if isinstance(exe, list) else [exe, "app-server", "--listen", "stdio://"]
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  creationflags=0x08000000 if os.name == "nt" else 0)
+        self.lock = threading.Lock()
+        self.n = 0
+        self.waiting: dict[int, queue.Queue] = {}
+        self.on_notify = None    # (method, params) → None
+        self.on_request = None   # (id, method, params) → None
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def initialize_codex(self):
+        r = self.call("initialize", {"clientInfo": {"name": "syncbridge-desk", "version": "1"},
+                                     "capabilities": {"experimentalApi": True}})
+        if r is None:
+            raise RuntimeError("Codex 本机服务没有回应初始化")
+        self.notify("initialized")
+
+    def alive(self) -> bool:
+        return self.p.poll() is None
+
+    def _read(self):
+        for line in self.p.stdout:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if "id" in m and ("result" in m or "error" in m) and "method" not in m:
+                q = self.waiting.pop(m["id"], None)
+                if q:
+                    q.put(m)
+            elif "method" in m and "id" in m:
+                if self.on_request:
+                    threading.Thread(target=self.on_request, args=(m["id"], m["method"], m.get("params") or {}),
+                                     daemon=True).start()
+            elif "method" in m and self.on_notify:
+                try:
+                    self.on_notify(m["method"], m.get("params") or {})
+                except Exception:
+                    pass
+        for q in list(self.waiting.values()):
+            q.put({"error": {"message": f"{self.name} 本机服务已退出"}})
+
+    def _send(self, msg):
+        with self.lock:
+            self.p.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.p.stdin.flush()
+
+    def call(self, method, params=None, timeout=120):
+        with self.lock:
+            self.n += 1
+            i = self.n
+        q: queue.Queue = queue.Queue()
+        self.waiting[i] = q
+        try:
+            self._send({"jsonrpc": "2.0", "id": i, "method": method, "params": params or {}})
+            m = q.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(f"{self.name} 本机服务 {timeout} 秒没回应 {method}")
+        finally:
+            self.waiting.pop(i, None)
+        if "error" in m:
+            raise _RpcError(self.name, m["error"])
+        return m.get("result")
+
+    def notify(self, method, params=None):
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        self._send(msg)
+
+    def respond(self, rid, result=None, error=None):
+        msg = {"jsonrpc": "2.0", "id": rid}
+        if error:
+            msg["error"] = error
+        else:
+            msg["result"] = result or {}
+        self._send(msg)
+
+    def _end_input(self):
+        try:
+            with self.lock:
+                self.p.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def close(self, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + _EXIT_GRACE + 1
+        self.close_all([self], deadline)
+
+    @staticmethod
+    def close_all(rpcs, deadline):
+        # 满管道可能让写线程持锁卡住，不能在负责超时强杀的线程里关 stdin。
+        kill_at = _kill_at(deadline)
+        for rpc in rpcs:
+            if rpc.alive():
+                threading.Thread(target=rpc._end_input, daemon=True).start()
+        for rpc in rpcs:
+            try:
+                rpc.p.wait(timeout=max(0, kill_at - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                rpc.p.kill()
+        for rpc in rpcs:
+            rpc.p.wait(timeout=max(0, deadline - time.monotonic()))
+            rpc.reader.join(timeout=min(1, max(0, deadline - time.monotonic())))
+            if not rpc.reader.is_alive():
+                rpc.p.stdout.close()
+
+
+class _RpcAdapter:
+    """同时跟踪常驻、握手中和临时探测的进程。关闭不用等握手锁。"""
+
+    def __init__(self):
+        self._rpc = None
+        self._process_lock = threading.Lock()
+        self._processes = set()
+        self._shutdown = False
+
+    def _open_rpc(self, cmd, name, *, explicit=False):
+        with self._process_lock:
+            if self._shutdown and not explicit:
+                raise RuntimeError("对话台正在关闭")
+            self._processes = {rpc for rpc in self._processes if rpc.alive()}
+            rpc = _Rpc(cmd, name)
+            self._processes.add(rpc)
+            return rpc
+
+    def shutdown(self, deadline):
+        with self._process_lock:
+            self._shutdown = True
+            rpcs = self._processes.copy()
+            if isinstance(self._rpc, _Rpc):
+                rpcs.add(self._rpc)
+        _Rpc.close_all(rpcs, deadline)
+        with self._process_lock:
+            self._processes.difference_update(rpcs)
+            if isinstance(self._rpc, _Rpc) and self._rpc in rpcs:
+                self._rpc = None
+
+    def close(self):
+        with self._lock:
+            if self._rpc:
+                self._rpc.close()
+                self._rpc = None
+
+
+# thread/start、thread/resume 用 sandbox 字符串，turn/start 用 sandboxPolicy 对象。
+# 显式指定审批人，避免账号默认的自动审查接走 ask 和 edits 的审批。
+_CODEX_MODES = {
+    "ask": ("untrusted", "user", "read-only", "readOnly"),
+    "edits": ("on-request", "user", "workspace-write", "workspaceWrite"),
+    "auto": ("on-request", "auto_review", "workspace-write", "workspaceWrite"),
+    "full": ("never", "user", "danger-full-access", "dangerFullAccess"),
+}
+_NO_CODEX_PLAN = "当前 Codex 非实验协议不能指定计划模式，退回每次都问。"
+
+
+def _codex_permissions(tier):
+    if tier == "default":
+        return {}, {}
+    policy, reviewer, sandbox, kind = _CODEX_MODES[tier]
+    common = {"approvalPolicy": policy, "approvalsReviewer": reviewer}
+    return ({**common, "sandbox": sandbox}, {**common, "sandboxPolicy": {"type": kind}})
+
+
+def _codex_config(mcp):
+    config = {}
+    for name, server in _servers(mcp).items():
+        entry = {k: v for k, v in server.items() if k != "type"}
+        if "headers" in entry:
+            entry["http_headers"] = entry.pop("headers")
+        config["mcp_servers." + name] = entry
+    if mcp and mcp.get("hidden_skills"):
+        config["skills"] = {"config": [{"name": name, "enabled": False} for name in mcp["hidden_skills"]]}
+    return config
+
+
+def _codex_sample(rpc, thread, turn, receive):
+    try:
+        result = rpc.call("thread/sample", {
+            "threadId": thread, "expectedTurnId": turn, "effort": "low", "disableMcp": True,
+            "prompt": "Write a likely next user message in the user's language, at most 20 words. "
+                      "Output only that text or nothing if uncertain. Never call tools.",
+        }, timeout=20)
+        if result.get("sourceTurnId", turn) == turn:
+            receive(result.get("text"))
+    except Exception:
+        pass  # 旧版、已开始下一轮、服务关闭或无额度时均不影响已完成的回复。
+
+
+class CodexAdapter(_RpcAdapter):
+    session_effort = True  # 默认模型要等 thread/start 或 resume 返回才能确定。
+    name = "codex"
+    MODES = [("default", "按你的 Codex 设置")] + [(k, _LABELS[k]) for k in _CODEX_MODES]
+
+    @staticmethod
+    def tiers():
+        return _tier_rows({"ask": "只读沙箱，可信的只读命令可能直接运行。",
+                           "edits": "允许工作区写入，沙箱内的命令也可能直接运行。",
+                           "auto": "允许工作区写入，由 Codex 自动审查权限请求，可批准或拒绝。",
+                           "full": "不限沙箱，不再询问，需要额外批准的请求可能被拒绝。"},
+                          {"plan": _NO_CODEX_PLAN})
+
+    def __init__(self, exe_finder=None):
+        super().__init__()
+        self._exe_finder = exe_finder
+        self._lock = threading.Lock()
+        self._turns: dict[str, dict] = {}   # Codex 会话编号 → 当前这一轮的状态
+        self.commands_version = 0
+
+    def commands(self):
+        result = self._desk_rpc().call("skills/list", {"cwds": []}, timeout=30) or {}
+        return command_rows([skill for group in result.get("data") or [] for skill in group.get("skills") or []
+                             if skill.get("enabled")])
+
+    def supports_compact(self, native_id):
+        return True
+
+    def available(self) -> tuple[bool, str]:
+        return (True, "") if self._exe() else (False, "找不到 Codex（应用商店版要先打开过一次 Codex）")
+
+    def _exe(self):
+        if self._exe_finder:
+            return self._exe_finder()
+        from ..context import codex_exe
+        return codex_exe()
+
+    def _desk_rpc(self):
+        if self._shutdown:
+            raise RuntimeError("对话台正在关闭")
+        return self.rpc()
+
+    def rpc(self) -> _Rpc:
+        # 调用方仍可在 Desk 退出后显式重连归档会话，自己负责 close。
+        explicit = self._shutdown
+        with self._lock:
+            if self._rpc is not None and self._rpc.alive() and not self._turns and _exe_gone(self._rpc):
+                # Codex 桌面版自动更新后会删掉旧版本目录，还开着的旧进程找不到它自带的组件
+                # （例如读文件用的 codex-code-mode-host.exe）。没有正在跑的一轮时换成现在安装的那份。
+                self._rpc.close()
+                self._rpc = None
+            if self._rpc is None or not self._rpc.alive():
+                exe = self._exe()
+                if not exe:
+                    raise RuntimeError("找不到 Codex")
+                rpc = self._open_rpc(exe, "Codex", explicit=explicit)
+                try:
+                    if not isinstance(exe, list):
+                        rpc.initialize_codex()
+                except Exception:
+                    rpc.close()
+                    raise
+                self._rpc = rpc
+                self._rpc.on_notify = self._notify
+                self._rpc.on_request = self._request
+            return self._rpc
+
+    def models(self) -> list[dict]:
+        rows, seen = [], set()
+        params = {}
+        try:
+            while True:
+                result = self._desk_rpc().call("model/list", params, timeout=30) or {}
+                for m in result.get("data") or []:
+                    if m.get("hidden"):
+                        continue
+                    levels = dict.fromkeys(v for o in m.get("supportedReasoningEfforts") or []
+                                           if isinstance(o, dict) and isinstance(v := o.get("reasoningEffort"), str) and v)
+                    rows.append({"id": m.get("model") or m.get("id"), "label": m.get("displayName") or m.get("model"),
+                                 "default": bool(m.get("isDefault")), "efforts": list(levels),
+                                 "default_effort": m.get("defaultReasoningEffort")})
+                cursor = result.get("nextCursor")
+                if not cursor or cursor in seen:
+                    break
+                seen.add(cursor)
+                params = {"cursor": cursor}
+        except Exception:
+            pass
+        return rows
+
+    # ---------- 通知与请求 ----------
+    def _route(self, tid):
+        st = self._turns.get(tid)
+        if st:
+            return st, st["sink"]
+        for st in list(self._turns.values()):
+            if tid in st.get("agents", {}):
+                return st, _SubagentSink(st["sink"], tid, st["agents"][tid])
+        return None, None
+
+    def _notify(self, method, p):
+        if method == "skills/changed":
+            self.commands_version += 1
+            return
+        if method == "thread/started":
+            thread = p.get("thread") or {}
+            source = thread.get("source")
+            sub = source.get("subAgent") if isinstance(source, dict) else None
+            spawn = sub.get("thread_spawn", {}) if isinstance(sub, dict) else {}
+            parent = thread.get("parentThreadId") or spawn.get("parent_thread_id")
+            st, _ = self._route(parent)
+            if st and thread.get("id"):
+                st["agents"][thread["id"]] = (thread.get("agentNickname") or spawn.get("agent_nickname")
+                                              or thread.get("agentRole") or spawn.get("agent_role"))
+            return
+        st, sink = self._route(p.get("threadId"))
+        if not st:
+            return
+        # 子线程的结束、错误和轮次编号不得改变主线程的生命周期。
+        child = sink is not st["sink"]
+        if child and not method.startswith("item/"):
+            return
+        if method == "thread/tokenUsage/updated":
+            if p.get("turnId") and p["turnId"] == st.get("turn_id"):
+                _codex_usage(st, p.get("tokenUsage"))
+        elif method == "thread/compacted":
+            st["compacted"] = True
+        elif method == "turn/started":
+            st["turn_id"] = (p.get("turn") or {}).get("id") or st.get("turn_id")
+        elif method in ("item/started", "item/completed"):
+            it = p.get("item") or {}
+            t, key, done = it.get("type"), it.get("id"), method == "item/completed"
+            if t == "subAgentActivity":
+                target = it.get("agentThreadId")
+                if target and target not in self._turns and not st["agents"].get(target):
+                    st["agents"][target] = (it.get("agentPath") or "").rsplit("/", 1)[-1]
+            elif t == "collabAgentToolCall":
+                if it.get("tool") == "spawnAgent":
+                    for target in it.get("receiverThreadIds") or []:
+                        st["agents"].setdefault(target, None)
+                for target, state in (it.get("agentsStates") or {}).items():
+                    # 有的版本只在父线程报告最终消息。等结束再补，避免与子线程推送重复。
+                    if target in st["agents"] and state.get("message"):
+                        st["summaries"][target] = state["message"]
+            elif t == "contextCompaction" and done and not child:
+                st["compacted"] = True
+            elif t == "agentMessage":
+                if child:
+                    st["replies"].add(p["threadId"])
+                sink.item(key, "assistant", it.get("text") or "", None, "done" if done else "running")
+            elif t == "commandExecution":
+                status = it.get("status")
+                data = {"command": it.get("command"), "cwd": it.get("cwd")}
+                if done:
+                    data.update(output=(it.get("aggregatedOutput") or "")[-20_000:], exit_code=it.get("exitCode"))
+                sink.item(key, "command", it.get("command") or "", data,
+                          "running" if not done else ("error" if status in ("failed", "declined") else "done"))
+            elif t == "mcpToolCall":
+                name = f"{it.get('server')}.{it.get('tool')}"
+                data = {"tool": name, "command": f"{name} {json.dumps(it.get('arguments') or {}, ensure_ascii=False)[:300]}"}
+                if done:
+                    res = it.get("result") or {}
+                    txt = "\n".join(c.get("text", "") for c in (res.get("content") or []) if isinstance(c, dict)) if isinstance(res, dict) else str(res)
+                    failed = it.get("status") == "failed" or it.get("error") or (
+                        isinstance(res, dict) and res.get("isError"))
+                    data["output"] = f"MCP 服务调用失败：{it.get('server')}" if failed else txt[-20_000:]
+                    data["exit_code"] = 1 if failed else 0
+                sink.item(key, "command", data["command"], data,
+                          "running" if not done else ("error" if failed else "done"))
+            elif t == "fileChange":
+                paths = [c.get("path") for c in it.get("changes") or [] if c.get("path")]
+                failed = it.get("status") in ("failed", "declined")
+                sink.item(key, "file_change", "改动文件：" + "、".join(paths), {"paths": paths},
+                          ("error" if failed else "done") if done else "running")
+        elif method == "item/agentMessage/delta":
+            if child:
+                st["replies"].add(p["threadId"])
+            sink.text_delta(p.get("itemId"), p.get("delta") or "")
+        elif method == "item/commandExecution/outputDelta":
+            sink.output_delta(p.get("itemId"), p.get("delta") or "")
+        elif method == "error":
+            err = p.get("error") or {}
+            if not p.get("willRetry"):
+                st["error"] = err.get("message") if isinstance(err, dict) else str(err)
+        elif method == "turn/completed":
+            turn = p.get("turn") or {}
+            st["turn_id"] = turn.get("id") or st["turn_id"]
+            st["completed"] = turn.get("status") == "completed"
+            if turn.get("status") == "failed" and not st.get("error"):
+                e = turn.get("error") or {}
+                st["error"] = (e.get("message") if isinstance(e, dict) else str(e)) or "这一轮失败了"
+            st["done"].set()
+
+    def _request(self, rid, method, p):
+        st, sink = self._route(p.get("threadId"))
+        rpc = self._rpc
+        if not st or rpc is None:
+            if rpc:
+                rpc.respond(rid, error={"code": -32000, "message": "没有正在进行的对话"})
+            return
+        if method == "item/commandExecution/requestApproval":
+            req = {"tool": "命令", "title": "Codex 要执行命令", "detail": p.get("command") or "",
+                   "reason": p.get("reason") or "", "cwd": p.get("cwd") or ""}
+        elif method == "item/fileChange/requestApproval":
+            req = {"tool": "改文件", "title": "Codex 要改文件", "detail": p.get("grantRoot") or "",
+                   "reason": p.get("reason") or ""}
+        elif method == "item/tool/requestUserInput":
+            detail = _tool_detail("AskUserQuestion", p)
+            sink.item(f"question:{rid}", "question", f"{detail}\n暂不支持在这里填表，请在对话里回复。")
+            rpc.respond(rid, error={"code": -32601, "message": "对话台暂不支持填写问卷"})
+            return
+        elif method == "mcpServer/elicitation/request":
+            meta = p.get("_meta") or {}
+            if (meta.get("codex_approval_kind") == "mcp_tool_call" and p.get("serverName") == "syncbridge"
+                    and meta.get("tool_name") in _PASSIVE_TOOLS):
+                # 只放行已知的查询工具
+                rpc.respond(rid, {"action": "accept", "content": {}})
+                return
+            if meta.get("codex_approval_kind") != "mcp_tool_call":
+                # 要用户填表的请求对话台还不支持：如实拒绝
+                sink.item(f"question:{rid}", "question", str(p.get("message") or "工具请求填写表单")[:2000] +
+                          "\n暂不支持在这里填表，已拒绝。")
+                rpc.respond(rid, {"action": "decline"})
+                return
+            req = {"tool": "工具", "title": f"Codex 要调用 {p.get('serverName')} 的工具 {meta.get('tool_name') or ''}",
+                   "detail": p.get("message") or "", "reason": str(meta.get("tool_description") or "")[:300]}
+            decision = sink.approval(req)
+            rpc.respond(rid, {"action": "accept" if decision in ("accept", "acceptForSession") else
+                              ("cancel" if decision == "cancel" else "decline"), "content": {}})
+            return
+        else:
+            # 不认识的请求：如实拒绝，不替用户同意
+            rpc.respond(rid, error={"code": -32601, "message": f"对话台不支持 {method}"})
+            return
+        decision = sink.approval(req)
+        if decision not in ("accept", "acceptForSession", "decline", "cancel"):
+            decision = "decline"
+        rpc.respond(rid, {"decision": decision})
+
+    @staticmethod
+    def _reload(rpc, params):
+        # 对已经加载的原生会话，resume 会忽略新的配置。只卸载自己刚续接的这一条。
+        try:
+            rpc.call("thread/unsubscribe", {"threadId": params["threadId"]})
+        except _RpcError as exc:
+            if exc.code == -32601:
+                return  # 老版本仍可用 turn/start
+            raise
+        for attempt in range(11):
+            try:
+                rpc.call("thread/resume", params)
+                return
+            except _RpcError as exc:
+                if attempt == 10 or "is closing" not in str(exc).lower():
+                    raise
+                time.sleep(.1)
+
+    # ---------- 跑一轮 ----------
+    def run_turn(self, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
+                 mcp=None, attachments=None, compact=False, effort="") -> dict:
+        rpc = self._desk_rpc()
+        tier = normalize_mode(self.name, mode)
+        if tier == "plan":
+            tier = "ask"
+            sink.item("permission-mode", "notice", _NO_CODEX_PLAN)
+        thread_permissions, turn_permissions = _codex_permissions(tier)
+        config = _codex_config(mcp)
+        suggest = getattr(sink, "suggest", None) if native_id and not compact else None
+        resumed = {}
+        if native_id:
+            try:
+                params = {"threadId": native_id, "excludeTurns": True, **thread_permissions}
+                if config:
+                    params["config"] = config
+                resumed = rpc.call("thread/resume", params) or {}
+            except RuntimeError as e:
+                if "active writer" in str(e).lower():
+                    # 会话还在，只是别的程序（比如 Codex 桌面版）正开着写它。另开会话会把对话分成两份，宁可停下说清楚。
+                    raise RuntimeError(_CODEX_BUSY) from e
+                if not any(k in str(e).lower() for k in ("no rollout found", "thread not found")):
+                    raise   # 登录、网络、配置等别的错：照实报，不另开会话
+                native_id = ""   # 原会话找不到了（Codex 原话「no rollout found for thread id …」）：新开并交接全部历史
+                return {"native_id": "", "error": "resume_failed"}
+        # 默认模型可能和列表里的默认项不同，续接时优先用实际返回的模型。
+        active = model or resumed.get("model")
+        if effort:
+            catalog = self.models()
+            row = next((m for m in catalog if (m["id"] == active if active else m["default"])), {})
+            if effort not in row.get("efforts", []):
+                sink.reset_effort(effort)
+                effort = ""
+        if not native_id:
+            params = {"cwd": cwd, **thread_permissions}
+            if model:
+                params["model"] = model
+            if effort and model:
+                # 部分版本在加载时限制最高等级。仅覆盖本次会话，不写配置文件。
+                config["model_reasoning_effort"] = effort
+            if config:
+                params["config"] = config
+            try:
+                r = rpc.call("thread/start", params)
+            except _RpcError as exc:
+                if "model_reasoning_effort" not in config or exc.code != -32602 or "effort" not in str(exc).lower():
+                    raise
+                sink.reset_effort(effort)
+                effort = ""
+                config.pop("model_reasoning_effort")
+                r = rpc.call("thread/start", params)
+            native_id = (r.get("thread") or {}).get("id")
+            if effort and not model and r.get("model") and r["model"] != row["id"]:
+                if not any(m["id"] == r["model"] and effort in m["efforts"] for m in catalog):
+                    sink.reset_effort(effort)
+                    effort = ""
+        elif not compact and active:
+            previous = getattr(sink, "previous_effort", "")
+            clearing = not effort and isinstance(previous, str) and previous
+            if (effort and resumed.get("reasoningEffort") != effort) or clearing:
+                # config 里只指定模型可清除上一轮的覆盖，重新读取工具默认等级。
+                overrides = {**config, "model": active}
+                if effort:
+                    overrides["model_reasoning_effort"] = effort
+                try:
+                    self._reload(rpc, {**params, "config": overrides})
+                except _RpcError as exc:
+                    if not effort or exc.code != -32602 or "effort" not in str(exc).lower():
+                        raise
+                    sink.reset_effort(effort)
+                    effort = ""
+                    rpc.call("thread/resume", {**params, "config": {**config, "model": active}})
+        items = handoff.as_response_items(history, tools_used) if history else []
+        if items:
+            rpc.call("thread/inject_items", {"threadId": native_id, "items": items})
+        st = {"sink": sink, "done": threading.Event(), "error": None, "turn_id": None,
+              "app_thread": thread_id, "agents": {}, "summaries": {}, "replies": set()}
+        self._turns[native_id] = st
+        try:
+            if compact:
+                try:
+                    rpc.call("thread/compact/start", {"threadId": native_id})
+                except _RpcError as e:
+                    if e.code == -32601:
+                        return {"error": "这个工具不支持压缩"}
+                    raise
+            else:
+                params = {"threadId": native_id, "input": _codex_inputs(user_text, attachments), **turn_permissions}
+                if model:
+                    params["model"] = model
+                if effort:
+                    params["effort"] = effort
+                try:
+                    r = rpc.call("turn/start", params)
+                except _RpcError as exc:
+                    # 只重试明确被拒绝的参数，不重发执行中断或超时的请求。
+                    if "effort" not in params or exc.code != -32602 or "effort" not in str(exc).lower():
+                        raise
+                    sink.reset_effort(effort)
+                    r = rpc.call("turn/start", {k: v for k, v in params.items() if k != "effort"})
+                st["turn_id"] = (r.get("turn") or {}).get("id") or st["turn_id"]
+            while not st["done"].wait(1):
+                if not rpc.alive():
+                    st["error"] = "Codex 本机服务意外退出"
+                    break
+        finally:
+            self._turns.pop(native_id, None)
+        for agent, message in st["summaries"].items():
+            if agent not in st["replies"]:
+                _SubagentSink(sink, agent, st["agents"][agent]).item("summary", "assistant", message)
+        if suggest and st.get("completed") and not st["error"] and st["turn_id"]:
+            threading.Thread(target=_codex_sample, args=(rpc, native_id, st["turn_id"], suggest), daemon=True).start()
+        if compact and not st["error"]:
+            if st.get("completed") and st.get("compacted"):
+                return {"notice": "Codex 已压缩上下文（contextCompaction）"}
+            return {"notice": "未收到 Codex 压缩完成的确认"}
+        return {"native_id": native_id, "error": st["error"]}
+
+    def steer(self, thread_id, text, attachments=None) -> bool:
+        """往正在跑的这一轮里插话（Codex 的 turn/steer）。这一轮已经结束、或这种轮次不能插话时返回 False。"""
+        for nid, st in list(self._turns.items()):
+            if st.get("app_thread") == thread_id and st.get("turn_id") and self._rpc:
+                try:
+                    self._rpc.call("turn/steer", {"threadId": nid, "expectedTurnId": st["turn_id"],
+                                                  "input": _codex_inputs(text, attachments)}, timeout=30)
+                    return True
+                except Exception:
+                    return False
+        return False
+
+    def interrupt(self, thread_id) -> bool:
+        for nid, st in list(self._turns.items()):
+            if st.get("app_thread") == thread_id and st.get("turn_id") and self._rpc:
+                try:
+                    self._rpc.call("turn/interrupt", {"threadId": nid, "turnId": st["turn_id"]}, timeout=30)
+                    return True
+                except Exception:
+                    return False
+        return False
