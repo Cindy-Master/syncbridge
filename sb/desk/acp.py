@@ -209,6 +209,8 @@ class _Turn:
         self.segment = 0
         self.text = []
         self.compacted = False
+        self.steers = []       # 插进这一轮的消息，各自在 agy 那边回完时置位
+        self.closing = False   # 这一轮已收尾：再插话就照常排队
 
     def cancel(self):
         with self.cancel_lock:
@@ -660,6 +662,12 @@ class AntigravityAdapter(_RpcAdapter):
             if turn.cancelled.is_set():
                 return {"native_id": "", "error": None}
             result = rpc.call("session/prompt", {"sessionId": native_id, "prompt": blocks}, timeout=None)
+            with self._lock:
+                turn.closing = True
+            # 插话刚好赶上这一轮结束时，agy 会接着再跑一轮；等插进来的都回完，它们的回答才有人接
+            for done in list(turn.steers):
+                while not done.wait(0.5) and not turn.cancelled.is_set():
+                    pass
             usage = result.get("usage")
             if isinstance(usage, dict):
                 sink.usage.update(_tokens(input=usage.get("inputTokens"), output=usage.get("outputTokens"),
@@ -687,4 +695,22 @@ class AntigravityAdapter(_RpcAdapter):
         return False
 
     def steer(self, thread_id, text, attachments=None):
-        return False
+        """一轮进行中再发一条 session/prompt：agy 会把它并进当前这一轮。
+        2026-12-20 实测：数数时插一句，它数完接着回了插话的内容，两条请求同一时刻结束。"""
+        with self._lock:
+            turn = next((t for t in self._turns.values() if t.thread_id == thread_id), None)
+            if turn is None or turn.closing or turn.cancelled.is_set():
+                return False
+            blocks = _prompt(text, None, [], attachments or [])
+            done = threading.Event()
+            turn.steers.append(done)
+
+        def send():
+            try:
+                turn.rpc.call("session/prompt", {"sessionId": turn.sid, "prompt": blocks}, timeout=None)
+            except Exception:
+                pass   # 出错由这一轮自己的结果报告；这里只负责让收尾别一直等
+            finally:
+                done.set()
+        threading.Thread(target=send, daemon=True).start()
+        return True

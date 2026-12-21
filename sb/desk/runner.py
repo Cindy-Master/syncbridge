@@ -450,7 +450,8 @@ class Desk:
                 except Exception as e:
                     why = f"取模型清单失败：{e}"
             out.append({"id": name, "label": handoff.NAMES[name], "available": ok, "why": why,
-                        "models": models, "modes": [{"id": m, "label": l} for m, l in ad.MODES]})
+                        "models": models, "modes": [{"id": m, "label": l} for m, l in ad.MODES],
+                        "steer": getattr(ad, "can_steer", True)})
         return out
 
     def threads(self) -> list[dict]:
@@ -1442,8 +1443,9 @@ class Desk:
             fields = {} if t["title"] else {"title": text.splitlines()[0][:40]}
             effort = user["data"].get("effort", t["effort"])
             self.store.update_thread(tid, provider=provider, model=model, mode=mode, effort=effort, **fields)
+            # 记下这一轮开始时的思考等级：Antigravity 会在轮中把对话的等级改成它实际用的那档，插话要和开始时比
             self.running[tid] = {"provider": provider, "model": model, "started": time.time(),
-                                 "compact": user["data"].get("compact", False)}
+                                 "compact": user["data"].get("compact", False), "effort": effort}
             self._workers = {w: key for w, key in self._workers.items() if w.is_alive()}
             self._workers[worker] = tid
             worker.start()
@@ -1462,22 +1464,27 @@ class Desk:
         self._publish(tid, "turn", {"state": "started", "provider": provider, "model": model})
         return user
 
-    def _steer(self, tid, text, atts, provider, model, mode, queued=None, effort=None) -> dict | None:
-        """插进正在跑的这一轮。先记下这条消息再插（它引出的回复才排在它后面）；插不进就删掉、改成排队。"""
+    def _steer(self, tid, text, atts, provider, model, mode, queued=None, effort=None, why=None) -> dict | None:
+        """插进正在跑的这一轮。先记下这条消息再插（它引出的回复才排在它后面）；插不进就删掉、改成排队。
+        why 是列表时，插不进的原因放进去，好告诉用户。"""
+        def refuse(reason):
+            if why is not None:
+                why.append(reason)
+            return None
         ad = self.adapters[provider]
         with self.cond:
             run = self.running.get(tid)
             if (not hasattr(ad, "steer") or not run or run["provider"] != provider
                     or run.get("compact") or run.get("stopping")):
-                return None
+                return refuse("这一轮可能刚好结束")
             t = self._active_thread(tid)
             if queued:
                 effort = queued["data"].get("effort")
-            if effort is not None and effort != t["effort"]:
-                return None  # 插话不能更改已经开始的这一轮的等级。
+            if effort is not None and effort != run.get("effort", t["effort"]):
+                return refuse("这条要换思考等级，插话不能改正在跑的这一轮的等级")
             if t["parent_id"] and (t["provider"] != provider or
                                    t["mode"] != self._bounded(t, provider, mode, notify=bool(queued))):
-                return None  # 插话沿用本轮权限，若权限不同，只能另起一轮。
+                return refuse("这条的权限和这一轮不同")
         data = {"steer": True, **({"attachments": atts} if atts else {})}
         user = (self.store.take_queued(tid, queued["id"], steer=True) if queued else
                 self.store.add_item(tid, "user", text, data, provider, model))
@@ -1565,9 +1572,14 @@ class Desk:
         if run:
             if run["provider"] != q["provider"]:
                 raise ValueError(f"现在是 {handoff.NAMES[run['provider']]} 在跑，换工具的消息要等这一轮做完")
-            user = self._steer(tid, q["text"], q["data"].get("attachments") or [], q["provider"], q["model"], q["mode"], queued=q)
+            if not getattr(self.adapters.get(run["provider"]), "can_steer", True):
+                raise ValueError(f"{handoff.NAMES[run['provider']]} 不支持在一轮进行中插话，这条会在这一轮做完后自动发出；"
+                                 "等不及的话，先停下这一轮，再点「继续」")
+            why = []
+            user = self._steer(tid, q["text"], q["data"].get("attachments") or [], q["provider"], q["model"], q["mode"],
+                               queued=q, why=why)
             if not user:
-                raise ValueError("插不进去（这一轮可能刚好结束），它还在排队里")
+                raise ValueError(f"插不进去（{why[0] if why else '工具没接下这条'}），它还在排队里，这一轮做完会自动发出")
             self._queue_event(tid)
             return user
         return self._drain(tid, qid) or {}

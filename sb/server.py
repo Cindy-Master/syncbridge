@@ -25,7 +25,7 @@ from pathlib import Path
 
 from . import quota, usage
 from .core import App, UserError
-from .desk import checkpoints, local_links, vcs
+from .desk import checkpoints, connect, local_links, vcs
 from .desk.project_scripts import ProjectScripts
 from .desk.tool_api import bind_browser, check_browser_url, supports_browser
 from .desk.tools_config import ToolsConfig
@@ -139,7 +139,7 @@ def _desk_send(desk, body):
 # 每个地址只接收声明过的字段。文件选择也只传状态列表中的编号。
 _CHAT_DEFAULTS = {"follow": "queue", "sendKey": "enter", "theme": "system"}
 _SETTINGS = {
-    "about": {}, "tools": {}, "preferences": {},
+    "about": {}, "tools": {}, "preferences": {}, "connect": {}, "connect_login": {"tool": str},
     "save_preferences": {"keys": dict, "tools": str, **dict.fromkeys(_CHAT_DEFAULTS, str)},
     "open_web": {"url": str},
     "server_add": {"name": str, "config": dict},
@@ -324,6 +324,15 @@ class _DeskSettings:
                 return prefs
         if action == "about":
             return {"version": _version(), "state": str(env.state)}
+        if action == "connect":   # 工具接入页：三家装没装、登没登录
+            return {"tools": connect.status()}
+        if action == "connect_login":
+            try:
+                return connect.login(b["tool"])
+            except ValueError as e:
+                raise UserError(str(e)) from None
+            except OSError as e:
+                raise UserError(f"没能打开登录窗口：{e.strerror or e}") from None
         if "thread" not in b:
             tools = ToolsConfig(env.state, env.home)
             if action == "tools":

@@ -163,7 +163,19 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .md a{color:var(--accent);text-decoration:none} .md a:hover{text-decoration:underline}
 .md .lnk{color:var(--accent)}
 .md a.lnk{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
-#d-link{max-width:min(560px,92vw)} #d-link code{word-break:break-all} #d-link ul{margin:6px 0;padding-left:20px}
+#d-link{width:min(520px,calc(100% - 40px));padding:18px 20px}
+#d-link .lk-head{display:flex;gap:12px;align-items:flex-start}
+#d-link .lk-ico{flex:none;width:38px;height:38px;border-radius:10px;background:var(--accent-weak);color:var(--accent);display:grid;place-items:center}
+#d-link .lk-ico svg{width:20px;height:20px}
+#d-link .lk-name{font-weight:600;font-size:15px;line-height:1.4;word-break:break-all;margin:0}
+#d-link .lk-kind{font-size:12.5px;color:var(--sub);margin-top:2px}
+#d-link .lk-x{margin-left:auto;flex:none;font-size:15px;line-height:1;padding:6px 8px}
+#d-link .lk-path{display:flex;gap:6px;align-items:flex-start;margin:14px 0 0;padding:8px 6px 8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);font:12px/1.55 var(--mono);color:var(--sub)}
+#d-link .lk-path span{flex:1;min-width:0;word-break:break-all;user-select:text}
+#d-link .lk-path button{flex:none;padding:2px 5px}
+#d-link .lk-note{font-size:13px;color:var(--sub);margin:12px 0 0;line-height:1.6}
+#d-link .lk-note strong{color:var(--text)} #d-link ul{margin:4px 0 0;padding-left:20px}
+#d-link .dbar{flex-wrap:wrap;margin-top:18px} #d-link .dbar button{white-space:nowrap} #d-link .dbar:empty{display:none}
 .md table{border-collapse:collapse;margin:.7em 0;display:block;overflow-x:auto;max-width:100%}
 .md th,.md td{border-bottom:1px solid var(--line);padding:6px 16px 6px 0;text-align:left;vertical-align:top}
 .md th{font-weight:600}
@@ -240,6 +252,13 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .usage-wrap{max-width:980px;margin:auto;font-variant-numeric:tabular-nums}
 .usage-head,.usage-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .usage-head h2{margin:0 auto 0 0}
+.connect-card .cc-head{display:flex;align-items:center;gap:10px} .connect-card h3{margin:0;flex:1}
+.cc-state{font-size:12.5px;padding:2px 10px;border-radius:99px;white-space:nowrap}
+.cc-state.ok{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)} .cc-state.warn{background:var(--warn-weak);color:var(--warn)} .cc-state.bad{background:var(--bad-weak);color:var(--bad)}
+.cc-why{margin:10px 0 2px;font-weight:600}
+.cc-cmd{display:flex;gap:6px;align-items:center;margin:8px 0 0;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2)}
+.cc-cmd code{flex:1;min-width:0;word-break:break-all;font:12.5px/1.5 var(--mono)}
+.menu .why .link-btn{padding:0 2px;color:var(--accent);font-size:inherit}
 .usage-card{margin-top:18px;padding:18px;border:1px solid var(--line);background:var(--card);border-radius:16px;overflow:auto}
 .usage-card h3{margin:0 0 12px}
 .usage-card label,#price-form label{display:flex;gap:10px;align-items:center;padding:9px 0}
@@ -496,7 +515,7 @@ dialog h3{margin:0 0 12px;font-size:16px}
   <button class="choice" id="rewind-files">连文件一起退回<span class="small muted" id="rewind-reason"></span></button>
   <div class="dbar"><button id="rewind-cancel">取消</button></div>
 </dialog>
-<dialog id="d-link" aria-labelledby="link-title"><h3 id="link-title"></h3><div id="link-body"></div><div class="dbar" id="link-bar"></div></dialog>
+<dialog id="d-link" aria-labelledby="link-title"><div id="link-body"></div><div class="dbar" id="link-bar"></div></dialog>
 <dialog id="d-new"><h3>新对话</h3>
   <div class="small muted">项目目录（工具在这个目录里干活）</div>
   <div class="pick" style="margin-top:4px"><input type="text" id="n-cwd" placeholder="C:\Users\...\项目"><button id="n-pick">选择文件夹</button></div>
@@ -1010,7 +1029,8 @@ async function loadQuota(box, signal){
       }
       if (group.reason) row.append(hint(group.reason));
       for (const w of group.windows){
-        const reset = w.resets_at ? new Date(w.resets_at * 1000).toLocaleString("zh-CN") + " 重置" : "重置时间未知";
+        const reset = w.resets_at ? new Date(w.resets_at * 1000).toLocaleString("zh-CN") + " 重置"
+          : w.resets_text ? w.resets_text + " 重置" : "重置时间未知";
         row.append(h("p", {}, w.window + " · 已用 " + w.used_percent + "%" + (w.plan ? " · 套餐 " + w.plan : "")),
           h("progress", {max:100, value:w.used_percent, "aria-label":name + " " + w.window}), hint(reset));
       }
@@ -1204,8 +1224,51 @@ function confirmAction(title, content, label){
   });
 }
 
-const settingsTabs = {chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", archive:"归档", about:"关于"};
-let settingsTab = "tools";
+const settingsTabs = {connect:"工具接入", chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", archive:"归档", about:"关于"};
+let settingsTab = "connect";
+function openConnect(){
+  settingsTab = "connect";
+  if (page === "settings") loadSettings("connect"); else showPage("settings");
+}
+// 工具接入：每家一张卡片写清楚能不能用；没登录点「登录」开它自己的登录窗口，没装给官方安装命令
+let connectTimer = null;
+async function renderConnect(box, data){
+  clearTimeout(connectTimer);
+  box.append(hint("同桥用你电脑上的 Claude Code、Codex、Antigravity 来对话。接好任意一家就能开始用；哪家没接好，照卡片上的提示点一下。"));
+  const states = {ready:["可以用", "ok"], login:["没登录", "warn"], missing:["没装", "bad"], error:["有问题", "bad"]};
+  let waiting = false;
+  for (const tool of data.tools){
+    const [label, tone] = states[tool.state] || ["未知", "bad"];
+    const card = h("section", {class:"usage-card connect-card", "data-tool":tool.id},
+      h("div", {class:"cc-head"}, picon(tool.id), h("h3", {}, tool.label), h("span", {class:"cc-state " + tone}, label)),
+      tool.detail ? hint(tool.detail) : null);
+    if (tool.state === "ready"){ box.append(card); continue; }
+    card.append(h("p", {class:"cc-why"}, tool.why || ""));
+    if (tool.state === "login" || tool.state === "error"){
+      if (tool.logging_in) waiting = true;
+      card.append(h("p", {class:"small muted"}, tool.logging_in
+        ? "登录窗口已经打开：照里面的提示做完（一般会打开浏览器让你确认），这里会自动刷新。"
+        : "点「登录」会打开一个命令窗口，照提示登完它会自己关掉，这里会自动变成「可以用」。"),
+        h("div", {class:"dbar", style:"justify-content:flex-start"},
+          h("button", {class:"primary", disabled:tool.logging_in, onclick:async () => {
+            try { await deskPost("connect_login", {tool:tool.id}); loadSettings("connect"); }
+            catch (e){ toast(e.message); }
+          }}, tool.logging_in ? "等你登录…" : "登录"),
+          h("button", {onclick:() => loadSettings("connect")}, "重新检测")));
+    } else {
+      const ins = tool.install || {};
+      card.append(h("p", {class:"small muted"}, ins.note || ""),
+        h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
+          h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
+        h("div", {class:"dbar", style:"justify-content:flex-start"},
+          ins.url ? h("button", {onclick:async () => { try { await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
+          h("button", {onclick:() => loadSettings("connect")}, "装好了，重新检测")));
+    }
+    box.append(card);
+  }
+  // 登录窗口开着时每 3 秒查一次，登好了自己刷新；离开这一页就不再查
+  if (waiting) connectTimer = setTimeout(() => { if (page === "settings" && settingsTab === "connect") loadSettings("connect"); }, 3000);
+}
 async function loadSettings(tab = settingsTab){
   if (page !== "settings") return;
   settingsTab = tab;
@@ -1221,6 +1284,7 @@ async function loadSettings(tab = settingsTab){
     if (tab === "appearance") await renderAppearance(box);
     if (tab === "snooze") renderPresets(box,(await api("/api/desk/snooze_presets")).presets);
     if (tab === "tools") renderTools(box, await deskPost("tools"));
+    if (tab === "connect") await renderConnect(box, await deskPost("connect"));
     if (tab === "about"){
       const data = await deskPost("about");
       box.append(usageCard("同桥", "版本 · " + data.version, h("h4", {}, "数据目录"), h("code", {}, data.state)));
@@ -1772,7 +1836,8 @@ function openMenu(id){
       ...(p.available ? [{id: "", label: "默认"}, ...p.models].map(m => h("button", {class: "opt" + (picked(p.id,m.id) ? " on" : ""), "data-pick": `${p.id}:${m.id}`,
           onclick:e => pickModel(e,p.id,m.id)},
           m.label + (m.default ? "（它的默认）" : "")))
-        : [h("div", {class: "why"}, "用不了：" + (p.why || "未知原因"))])]));
+        : [h("div", {class: "why"}, "用不了：" + (p.why || "未知原因") + " ",
+             h("button", {class: "ghost link-btn", onclick:e => { e.stopPropagation(); box.hidden = true; openConnect(); }}, "去接入"))])]));
   } else if (id === "m-effort"){
     const levels = effortOptions();
     if (!levels.length) return toast("当前模型没有可选的思考等级");
@@ -1836,6 +1901,9 @@ function localHref(href){
   return /[\\/]/.test(s) || /\.[a-z0-9]{1,8}(?:[:#][\w-]*)?$/i.test(s);
 }
 const LINK_TEXT = /\.(txt|md|csv|tsv|log|json|xml|ya?ml|toml|ini)$/i;
+const LINK_KINDS = [[/\.pdf$/i, "PDF 文档"], [/\.(docx?|odt|rtf)$/i, "Word 文档"], [/\.(xlsx?|ods|csv|tsv)$/i, "表格"],
+  [/\.(pptx?|odp)$/i, "演示文稿"], [/\.(png|jpe?g|gif|bmp|webp|tiff?|ico|heic)$/i, "图片"], [/\.(mp4|mkv|mov|avi|webm|wmv)$/i, "视频"],
+  [/\.(mp3|wav|flac|m4a|aac|ogg)$/i, "音频"], [/\.(zip|7z|rar)$/i, "压缩包"], [LINK_TEXT, "文本"]];
 async function localLink(href){
   const id = cur?.id;
   if (!id) return;
@@ -1848,30 +1916,37 @@ async function localLink(href){
     return;
   }
   const dialog = $("d-link"), body = $("link-body"), bar = $("link-bar");
-  $("link-title").textContent = d.name || d.path;
-  const rows = [h("p", {}, h("code", {}, d.path))];
-  if (!d.exists) rows.push(h("p", {class: "muted"}, d.parent_exists ? "这个文件现在不在了，可以打开它原来所在的文件夹。" : "这个文件和它所在的文件夹都不在了。"));
+  const kind = d.is_dir ? "文件夹" : d.kind === "rdp" ? "远程桌面连接" : d.kind === "other" ? "程序、脚本或其他文件"
+    : (LINK_KINDS.find(([re]) => re.test(d.name)) || [, "文件"])[1];
+  const where = [kind, d.inside ? "在这个项目里" : "在项目外", d.exists ? "" : "已经不在了"].filter(Boolean).join(" · ");
+  const notes = [];
+  if (!d.exists) notes.push(d.parent_exists ? "可以打开它原来所在的文件夹看看。" : "它所在的文件夹也不在了。");
   else if (d.kind === "rdp"){
     const r = d.rdp || {};
-    rows.push(h("p", {}, "这是远程桌面连接文件，打开后会连接：", h("strong", {}, r.address || "（文件里没写地址）"),
-      r.gateway ? "（经过网关 " + r.gateway + "）" : "", r.username ? "，用户名 " + r.username : ""));
-    rows.push(r.shares?.length
-      ? h("div", {}, "连上后会把本机的这些共享给远程电脑：", h("ul", {}, ...r.shares.map(s => h("li", {}, s))))
-      : h("p", {class: "muted"}, "文件里没有设置共享本机的剪贴板、磁盘等。"));
-    rows.push(h("p", {class: "muted small"}, "只连你认识的机器。Windows 还会再弹一次安全提示。"));
-  } else if (d.kind === "other") rows.push(h("p", {class: "muted"}, "这类文件可能是程序或脚本，不从对话里直接打开；可以在资源管理器里看。"));
-  body.replaceChildren(...rows);
+    notes.push(h("div", {}, "打开后会连接 ", h("strong", {}, r.address || "（文件里没写地址）"),
+      r.gateway ? "（经过网关 " + r.gateway + "）" : "", r.username ? "，用户名 " + r.username : "", "。"));
+    notes.push(r.shares?.length
+      ? h("div", {}, "会把本机的这些共享给远程电脑：", h("ul", {}, ...r.shares.map(s => h("li", {}, s))))
+      : h("div", {}, "不共享本机的剪贴板、磁盘等。"));
+    notes.push(h("div", {}, "只连你认识的机器；Windows 还会再弹一次安全提示。"));
+  } else if (d.kind === "other") notes.push("这类文件可能是程序或脚本，不从对话里直接打开，可以在资源管理器里看。");
+  body.replaceChildren(
+    h("div", {class: "lk-head"}, h("div", {class: "lk-ico"}, d.is_dir ? ICON.folder() : ICON.file()),
+      h("div", {style: "min-width:0"}, h("p", {class: "lk-name", id: "link-title"}, d.name || d.path), h("div", {class: "lk-kind"}, where)),
+      h("button", {class: "ghost lk-x", title: "关闭（Esc）", "aria-label": "关闭", onclick: () => dialog.close()}, "✕")),
+    h("div", {class: "lk-path"}, h("span", {}, d.path),
+      h("button", {class: "ghost", title: "复制路径", "aria-label": "复制路径", onclick: () => copy(d.path)}, ICON.copy())),
+    ...notes.map(n => h("div", {class: "lk-note"}, n)));
   const act = (action, done) => async () => {
     try { await api("/api/desk/local-link", {thread: id, href, action}); dialog.close(); if (done) toast(done); }
     catch (e){ toast(e.message); }
   };
-  const buttons = [h("button", {onclick: () => dialog.close()}, "关闭"),
-    h("button", {onclick: () => { copy(d.path); dialog.close(); }}, "复制路径")];
-  if (d.exists || d.parent_exists) buttons.push(h("button", {onclick: act("reveal")}, "在资源管理器中显示"));
-  if (d.inside && d.exists && !d.is_dir) buttons.push(h("button", {onclick: () => { dialog.close(); setPanel(true, {kind: "file", path: d.rel}); }}, "在右栏查看"));
-  if (d.exists && d.kind === "rdp") buttons.push(h("button", {class: "primary", onclick: act("open", "正在打开远程桌面…")}, "连接远程桌面"));
-  else if (d.exists && d.kind === "open") buttons.push(h("button", {class: "primary", onclick: act("open")}, "用默认程序打开"));
-  else if (d.exists && d.kind === "dir") buttons.push(h("button", {class: "primary", onclick: act("open")}, "打开文件夹"));
+  // 左边次要、右边主要；右栏只能看文本，打不开的二进制文件不给「在右栏查看」（文本文件根本不会弹这个框）
+  const buttons = [];
+  if (d.exists || d.parent_exists) buttons.push(h("button", {onclick: act("reveal")}, d.exists ? "在资源管理器中显示" : "打开所在文件夹"));
+  const primary = !d.exists ? null : d.kind === "rdp" ? ["连接远程桌面", "正在打开远程桌面…"]
+    : d.kind === "open" ? ["用默认程序打开"] : d.kind === "dir" ? ["打开文件夹"] : null;
+  if (primary) buttons.push(h("span", {class: "sp"}), h("button", {class: "primary", onclick: act("open", primary[1])}, primary[0]));
   bar.replaceChildren(...buttons);
   dialog.showModal();
 }
@@ -2962,7 +3037,15 @@ function queueBox(){
     !running || cur.queue_paused ? h("div", {class: "paused"}, "排着的消息停住了", h("span", {class: "sp"}), btn("继续", () => api("/api/desk/resume", {thread: cur.id}), "primary")) :
       h("div", {class: "qhead"}, `排队 ${queue.length} 条 · 这一轮做完自动发`),
     ...queue.map(q => h("div", {class: "qi", "data-q": q.id}, picon(q.provider), h("span", {class: "qt", title: q.text}, q.text),
-      btn(running && running.provider === q.provider ? "插进去" : "现在发", () => now(q)), btn("改", () => edit(q)), btn("删", () => del(q), "danger"))));
+      sendNow(q), btn("改", () => edit(q)), btn("删", () => del(q), "danger"))));
+  // 插不进去的情况事先说清楚，别让人点了再报错：Antigravity 不支持一轮进行中插话；换工具的要等这一轮做完
+  function sendNow(q){
+    if (!running) return btn("现在发", () => now(q));
+    const name = NAMES[running.provider] || running.provider;
+    const why = running.provider !== q.provider ? `现在是 ${name} 在跑，换工具的消息要等这一轮做完`
+      : P[q.provider]?.steer === false ? `${name} 不支持在一轮进行中插话，这一轮做完会自动发出；等不及的话先停下这一轮，再点「继续」` : "";
+    return why ? h("button", {disabled: true, title: why, "data-why": why}, "做完后发") : btn("插进去", () => now(q));
+  }
 }
 function firstAiInTurn(i){
   let start = -1;
