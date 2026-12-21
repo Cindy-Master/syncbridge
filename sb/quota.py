@@ -113,7 +113,8 @@ def codex_quota():
 
     def locate():
         try:
-            found.put(codex_exe())
+            from .desk import tool_prefs
+            found.put(tool_prefs.exe("codex") or codex_exe())
         except OSError:
             found.put(None)
 
@@ -386,7 +387,9 @@ def claude_quota(state=None):
     cwd.mkdir(parents=True, exist_ok=True)
 
     async def ask():
+        from .desk import tool_prefs
         opts = ClaudeAgentOptions(cwd=str(cwd), model="haiku", allowed_tools=[], max_turns=1,
+                                  cli_path=tool_prefs.exe("claude") or None,
                                   extra_args={"print": None, "no-session-persistence": None})
         async with ClaudeSDKClient(opts) as client:
             await client.query("/usage")

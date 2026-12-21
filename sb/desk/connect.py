@@ -1,10 +1,12 @@
-"""工具接入：Claude Code、Codex、Antigravity 装没装、登没登录，以及打开各家自己的登录窗口。
+"""工具接入：Claude Code、Codex、Antigravity 装没装、登没登录，打开各家自己的登录窗口，或者退出登录。
 
-只跑各家自带的查询命令（查版本、查登录状态），不改它们的任何设置。
+只跑各家自带的命令（查版本、查登录状态、登录、退出登录），不改它们的设置文件。
+同桥自己的设置（停用、程序位置、默认模型和思考等级）在 tool_prefs 里。
 显示账号时只说是哪种账号，不显示邮箱、密钥这些。
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -26,12 +28,17 @@ INSTALL = {
                     "url": "https://antigravity.google/docs"},
 }
 _LOGIN_ARGS = {"claude": ["auth", "login"], "codex": ["login"], "antigravity": ["login"]}
+_LOGOUT_ARGS = {"claude": ["auth", "logout"], "codex": ["logout"], "antigravity": ["logout"]}
 _logins: dict[str, subprocess.Popen] = {}
 _lock = threading.Lock()
 
 
 def _claude_cmd() -> list[str]:
-    """和对话台一样：SDK 自带的 Claude Code 优先，其次是本机装的。"""
+    """和对话台一样：工具接入页里指定的优先，其次是 SDK 自带的 Claude Code，再其次是本机装的。"""
+    from . import tool_prefs
+    custom = tool_prefs.exe("claude")
+    if custom:
+        return [custom]
     try:
         import claude_agent_sdk
     except ImportError:
@@ -45,7 +52,8 @@ def _claude_cmd() -> list[str]:
 
 def _codex_cmd() -> list[str]:
     from ..context import codex_exe
-    exe = codex_exe()
+    from . import tool_prefs
+    exe = tool_prefs.exe("codex") or codex_exe()
     return [exe] if exe else []
 
 
@@ -92,9 +100,16 @@ def _account(tool, code, out):
 
 
 def check(tool: str) -> dict:
+    from . import tool_prefs
+    if tool not in LABELS:
+        raise ValueError("不认识的工具")
     label = LABELS[tool]
     cmd = COMMANDS[tool]()
-    row = {"id": tool, "label": label, "install": INSTALL[tool], "logging_in": _login_running(tool)}
+    prefs = tool_prefs.get(tool)
+    row = {"id": tool, "label": label, "install": INSTALL[tool], "logging_in": _login_running(tool),
+           "prefs": prefs, "path": cmd[0] if cmd else "",
+           # 指定过程序位置，但那里的文件不在了：这时用的是自动找到的那份
+           "exe_missing": bool(prefs["exe"]) and not tool_prefs.exe(tool)}
     if not cmd:
         return {**row, "state": "missing", "why": f"这台电脑上没找到 {label}"}
     status_args = {"claude": ["auth", "status"], "codex": ["login", "status"], "antigravity": ["login", "--status"]}[tool]
@@ -131,6 +146,24 @@ def _login_running(tool):
     with _lock:
         p = _logins.get(tool)
         return bool(p and p.poll() is None)
+
+
+def logout(tool: str) -> dict:
+    """跑这家自己的退出登录命令。退的是这台电脑上这个工具的登录，不只是同桥里的。"""
+    if tool not in LABELS:
+        raise ValueError("不认识的工具")
+    cmd = COMMANDS[tool]()
+    if not cmd:
+        raise ValueError(f"这台电脑上没找到 {LABELS[tool]}")
+    if _login_running(tool):
+        raise ValueError("登录窗口还开着，先把它关掉")
+    code, out = _run(cmd + _LOGOUT_ARGS[tool], timeout=30)
+    if code == 0:
+        return {"ok": True}
+    # 失败时给一句原话，去掉里面可能有的邮箱
+    line = next((s.strip() for s in (out or "").splitlines() if s.strip()), "")
+    line = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "（账号）", line)[:160]
+    raise ValueError(f"{LABELS[tool]} 没能退出登录" + (f"：{line}" if line else ""))
 
 
 def login(tool: str) -> dict:

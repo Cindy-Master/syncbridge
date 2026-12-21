@@ -256,6 +256,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .cc-state{font-size:12.5px;padding:2px 10px;border-radius:99px;white-space:nowrap}
 .cc-state.ok{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)} .cc-state.warn{background:var(--warn-weak);color:var(--warn)} .cc-state.bad{background:var(--bad-weak);color:var(--bad)}
 .cc-why{margin:10px 0 2px;font-weight:600}
+.cc-actions{justify-content:flex-start} .cc-prefs{margin-top:12px;padding-top:4px;border-top:1px solid var(--line)}
+.cc-exe summary{cursor:pointer;font-size:13px;margin:10px 0 4px} .cc-cmd input{flex:1;min-width:0;font:12.5px/1.5 var(--mono)}
 .cc-cmd{display:flex;gap:6px;align-items:center;margin:8px 0 0;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2)}
 .cc-cmd code{flex:1;min-width:0;word-break:break-all;font:12.5px/1.5 var(--mono)}
 .menu .why .link-btn{padding:0 2px;color:var(--accent);font-size:inherit}
@@ -1230,44 +1232,137 @@ function openConnect(){
   settingsTab = "connect";
   if (page === "settings") loadSettings("connect"); else showPage("settings");
 }
-// 工具接入：每家一张卡片写清楚能不能用；没登录点「登录」开它自己的登录窗口，没装给官方安装命令
-let connectTimer = null;
-async function renderConnect(box, data){
-  clearTimeout(connectTimer);
+// 工具接入：每家一张卡片。先画出来写「检测中」，查好一家填一家（查一家要两三秒）。
+// 每家都能设：在同桥里用不用、默认模型和思考等级、程序位置；能用的可以换账号、退出登录。
+const CONNECT_TOOLS = ["claude", "codex", "antigravity"];
+async function reloadProviders(){
+  const r = await api("/api/desk/providers");
+  P = Object.fromEntries(r.providers.map(p => [p.id, p]));
+  paintSelection();
+}
+function connectCard(id){
+  return h("section", {class:"usage-card connect-card", "data-tool":id},
+    h("div", {class:"cc-head"}, picon(id), h("h3", {}, NAMES[id]), h("span", {class:"cc-state"}, "检测中…")));
+}
+function recheckConnect(card, id){
+  const fresh = connectCard(id);
+  card.replaceWith(fresh);
+  fillConnect(fresh, id);
+}
+function renderConnect(box){
   box.append(hint("同桥用你电脑上的 Claude Code、Codex、Antigravity 来对话。接好任意一家就能开始用；哪家没接好，照卡片上的提示点一下。"));
-  const states = {ready:["可以用", "ok"], login:["没登录", "warn"], missing:["没装", "bad"], error:["有问题", "bad"]};
-  let waiting = false;
-  for (const tool of data.tools){
-    const [label, tone] = states[tool.state] || ["未知", "bad"];
-    const card = h("section", {class:"usage-card connect-card", "data-tool":tool.id},
-      h("div", {class:"cc-head"}, picon(tool.id), h("h3", {}, tool.label), h("span", {class:"cc-state " + tone}, label)),
-      tool.detail ? hint(tool.detail) : null);
-    if (tool.state === "ready"){ box.append(card); continue; }
-    card.append(h("p", {class:"cc-why"}, tool.why || ""));
-    if (tool.state === "login" || tool.state === "error"){
-      if (tool.logging_in) waiting = true;
-      card.append(h("p", {class:"small muted"}, tool.logging_in
-        ? "登录窗口已经打开：照里面的提示做完（一般会打开浏览器让你确认），这里会自动刷新。"
-        : "点「登录」会打开一个命令窗口，照提示登完它会自己关掉，这里会自动变成「可以用」。"),
-        h("div", {class:"dbar", style:"justify-content:flex-start"},
-          h("button", {class:"primary", disabled:tool.logging_in, onclick:async () => {
-            try { await deskPost("connect_login", {tool:tool.id}); loadSettings("connect"); }
-            catch (e){ toast(e.message); }
-          }}, tool.logging_in ? "等你登录…" : "登录"),
-          h("button", {onclick:() => loadSettings("connect")}, "重新检测")));
-    } else {
-      const ins = tool.install || {};
-      card.append(h("p", {class:"small muted"}, ins.note || ""),
-        h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
-          h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
-        h("div", {class:"dbar", style:"justify-content:flex-start"},
-          ins.url ? h("button", {onclick:async () => { try { await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
-          h("button", {onclick:() => loadSettings("connect")}, "装好了，重新检测")));
-    }
+  for (const id of CONNECT_TOOLS){
+    const card = connectCard(id);
     box.append(card);
+    fillConnect(card, id);
   }
-  // 登录窗口开着时每 3 秒查一次，登好了自己刷新；离开这一页就不再查
-  if (waiting) connectTimer = setTimeout(() => { if (page === "settings" && settingsTab === "connect") loadSettings("connect"); }, 3000);
+}
+async function fillConnect(card, id){
+  let tool;
+  try { tool = await deskPost("connect_one", {tool:id}); }
+  catch (e){ tool = {id, label:NAMES[id], state:"error", why:e.message}; }
+  if (!card.isConnected) return;
+  const prefs = tool.prefs || {enabled:true, exe:"", model:"", effort:""};
+  const states = {ready:["可以用", "ok"], login:["没登录", "warn"], missing:["没装", "bad"], error:["有问题", "bad"]};
+  const [label, tone] = !prefs.enabled ? ["已停用", "warn"] : (states[tool.state] || ["未知", "bad"]);
+  const parts = [h("div", {class:"cc-head"}, picon(id), h("h3", {}, tool.label), h("span", {class:"cc-state " + tone}, label))];
+  if (tool.detail) parts.push(hint(tool.detail));
+  if (!prefs.enabled) parts.push(h("p", {class:"cc-why"}, "已在同桥里停用：同桥不会用它开对话、派活，它自己照常能用。"));
+  else if (tool.state !== "ready") parts.push(h("p", {class:"cc-why"}, tool.why || ""));
+  const again = h("button", {onclick:() => recheckConnect(card, id)}, "重新检测");
+  const login = async () => {
+    try { await deskPost("connect_login", {tool:id}); recheckConnect(card, id); }
+    catch (e){ toast(e.message); }
+  };
+  if (tool.state === "ready"){
+    parts.push(h("div", {class:"dbar cc-actions"},
+      h("button", {class:"cc-login", disabled:tool.logging_in, onclick:login}, tool.logging_in ? "等你登录…" : "换账号"),
+      h("button", {class:"danger cc-logout", onclick:async e => {
+        const button = e.currentTarget;
+        if (!await confirmAction("退出 " + tool.label + " 的登录？",
+          "退的是这台电脑上 " + tool.label + " 的登录，不只是同桥里的：在别处用 " + tool.label + " 也要重新登录。", "退出登录")) return;
+        button.disabled = true;
+        try {
+          await deskPost("connect_logout", {tool:id});
+          toast("已退出 " + tool.label + " 的登录");
+          reloadProviders().catch(() => {});
+          recheckConnect(card, id);
+        } catch (err){ button.disabled = false; toast(err.message); }
+      }}, "退出登录"), again));
+    if (tool.logging_in) parts.push(h("p", {class:"small muted"}, "登录窗口已经打开：照里面的提示换好账号，这里会自动刷新。"));
+  } else if (tool.state === "login" || tool.state === "error"){
+    parts.push(h("p", {class:"small muted"}, tool.logging_in
+      ? "登录窗口已经打开：照里面的提示做完（一般会打开浏览器让你确认），这里会自动刷新。"
+      : "点「登录」会打开一个命令窗口，照提示登完它会自己关掉，这里会自动变成「可以用」。"),
+      h("div", {class:"dbar cc-actions"},
+        h("button", {class:"primary cc-login", disabled:tool.logging_in, onclick:login}, tool.logging_in ? "等你登录…" : "登录"), again));
+  } else {
+    const ins = tool.install || {};
+    parts.push(h("p", {class:"small muted"}, ins.note || ""),
+      h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
+        h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
+      h("div", {class:"dbar cc-actions"},
+        ins.url ? h("button", {onclick:async () => { try { await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
+        h("button", {onclick:() => recheckConnect(card, id)}, "装好了，重新检测")));
+  }
+  if (tool.prefs) parts.push(connectPrefs(tool, prefs, card));
+  card.replaceChildren(...parts);
+  // 登录窗口开着时每 3 秒查一次这一家，登好了自己刷新；离开这一页就不再查
+  if (tool.logging_in) setTimeout(() => {
+    if (card.isConnected && page === "settings" && settingsTab === "connect") recheckConnect(card, id);
+  }, 3000);
+}
+// 同桥自己记的设置，不改这家工具自己的配置
+function connectPrefs(tool, prefs, card){
+  const id = tool.id, models = P[id]?.models || [];
+  const save = async (patch, control) => {
+    if (control) control.disabled = true;
+    try {
+      const saved = await deskPost("connect_prefs", {tool:id, enabled:prefs.enabled, exe:prefs.exe, model:prefs.model, effort:prefs.effort, ...patch});
+      Object.assign(prefs, saved);
+      // 上次用的正是这一家：新对话马上用新设的默认（「沿用上次」以最近一次调整为准）
+      if ("model" in patch || "effort" in patch){
+        try {
+          const last = JSON.parse(localStorage.getItem("sb-desk-last") || "{}") || {};
+          if (last.provider === id) localStorage.setItem("sb-desk-last", JSON.stringify({...last, model:saved.model, effort:saved.effort}));
+        } catch {}
+      }
+      await reloadProviders().catch(() => {});
+      if ("exe" in patch || "enabled" in patch) recheckConnect(card, id); else toast("已保存");
+    } catch (e){ toast(e.message); }
+    finally { if (control?.isConnected) control.disabled = false; }
+  };
+  const box = h("div", {class:"cc-prefs"});
+  box.append(prefLine(h("div", {}, "在同桥里使用", hint("关掉后同桥不用它开对话、派活，它自己照常能用。")),
+    h("label", {}, h("input", {type:"checkbox", class:"cp-enabled", checked:prefs.enabled,
+      onchange:e => save({enabled:e.target.checked}, e.target)}), "使用")));
+  if (models.length){
+    const pickM = h("select", {class:"cp-model"}, h("option", {value:""}, "跟着 " + tool.label + " 自己的默认"),
+      ...models.map(m => h("option", {value:m.id, selected:m.id === prefs.model}, m.label)));
+    const pickE = h("select", {class:"cp-effort"});
+    const fillEfforts = keep => {
+      const row = models.find(m => pickM.value ? m.id === pickM.value : m.default);
+      const levels = Array.isArray(row?.efforts) ? row.efforts.filter(v => typeof v === "string" && v) : [];
+      pickE.replaceChildren(h("option", {value:""}, "跟着默认"),
+        ...levels.map(v => h("option", {value:v, selected:v === keep}, effortLabel(v))));
+      pickE.disabled = !levels.length;
+    };
+    fillEfforts(prefs.effort);
+    pickM.onchange = () => { fillEfforts(prefs.effort); save({model:pickM.value, effort:pickE.value}, pickM); };
+    pickE.onchange = () => save({effort:pickE.value}, pickE);
+    box.append(prefLine(h("div", {}, "默认模型", hint("新开对话、派活或 @ 它时没指定模型，就用这个。")), pickM),
+      prefLine(h("div", {}, "默认思考等级"), pickE));
+  } else if (prefs.enabled) box.append(hint("接好以后才能选默认模型和思考等级。"));
+  const exe = h("input", {type:"text", class:"cp-exe", value:prefs.exe, spellcheck:false, autocomplete:"off",
+    placeholder:"完整路径，例如 C:\\…\\" + {claude:"claude.exe", codex:"codex.exe", antigravity:"agy.exe"}[id]});
+  box.append(h("details", {class:"cc-exe", open:!!prefs.exe},
+    h("summary", {}, "程序位置 · " + (prefs.exe && !tool.exe_missing ? "已指定" : "自动找")),
+    hint(tool.exe_missing ? "指定的位置找不到程序了，现在用的是自动找到的：" + (tool.path || "没找到")
+      : "现在用的：" + (tool.path || "没找到") + "。装了好几份、想用另外一份时才需要指定。"),
+    h("div", {class:"cc-cmd"}, exe,
+      h("button", {class:"cp-exe-save", onclick:e => save({exe:exe.value.trim()}, e.currentTarget)}, "保存"),
+      prefs.exe ? h("button", {class:"ghost cp-exe-auto", onclick:e => save({exe:""}, e.currentTarget)}, "恢复自动") : null)));
+  return box;
 }
 async function loadSettings(tab = settingsTab){
   if (page !== "settings") return;
@@ -1284,7 +1379,7 @@ async function loadSettings(tab = settingsTab){
     if (tab === "appearance") await renderAppearance(box);
     if (tab === "snooze") renderPresets(box,(await api("/api/desk/snooze_presets")).presets);
     if (tab === "tools") renderTools(box, await deskPost("tools"));
-    if (tab === "connect") await renderConnect(box, await deskPost("connect"));
+    if (tab === "connect") renderConnect(box);
     if (tab === "about"){
       const data = await deskPost("about");
       box.append(usageCard("同桥", "版本 · " + data.version, h("h4", {}, "数据目录"), h("code", {}, data.state)));
@@ -1772,7 +1867,10 @@ function pickModel(e,provider,model){
     }
     return;
   }
-  setSelection(provider,model,sel.provider !== provider && sel.mode === "full" ? "ask" : sel.mode);
+  const def = sel.provider !== provider ? P[provider]?.defaults?.effort : "";
+  const levels = (P[provider]?.models || []).find(m => model ? m.id === model : m.default)?.efforts || [];
+  setSelection(provider,model,sel.provider !== provider && sel.mode === "full" ? "ask" : sel.mode,
+    def && levels.includes(def) ? def : undefined);
   rememberChoice();
   box.hidden = true; input.focus();
 }
@@ -1842,7 +1940,7 @@ function openMenu(id){
       h("div", {class: "sec"}, picon(p.id), p.label),
       ...(p.available ? [{id: "", label: "默认"}, ...p.models].map(m => h("button", {class: "opt" + (picked(p.id,m.id) ? " on" : ""), "data-pick": `${p.id}:${m.id}`,
           onclick:e => pickModel(e,p.id,m.id)},
-          m.label + (m.default ? "（它的默认）" : "")))
+          m.label + (m.default ? "（它的默认）" : "") + (m.id && p.defaults?.model === m.id ? "（同桥默认）" : "")))
         : [h("div", {class: "why"}, "用不了：" + (p.why || "未知原因") + " ",
              h("button", {class: "ghost link-btn", onclick:e => { e.stopPropagation(); box.hidden = true; openConnect(); }}, "去接入"))])]));
   } else if (id === "m-effort"){
@@ -3798,10 +3896,12 @@ $("n-yes").onclick = async () => {
     try { last = JSON.parse(localStorage.getItem("sb-desk-last") || "{}") || {}; } catch {}
     const p = (P[last.provider]?.available && last.provider) || (P[sel.provider]?.available && sel.provider) || Object.values(P).find(x => x.available)?.id || "claude";
     const same = p === last.provider, models = P[p]?.models || [];
-    const model = same && models.some(m => m.id === last.model) ? last.model : "";
+    // 上次用的这家用不了、换了一家时，用那家在工具接入页设的默认模型和思考等级
+    const def = P[p]?.defaults || {};
+    const model = same && models.some(m => m.id === last.model) ? last.model : (models.some(m => m.id === def.model) ? def.model : "");
     const mode = same && (P[p]?.tiers || []).some(m => m.id === last.mode && m.supported) ? last.mode : "default";
     const levels = models.find(m => model ? m.id === model : m.default)?.efforts || [];
-    const effort = same && levels.includes(last.effort) ? last.effort : "";
+    const effort = same && levels.includes(last.effort) ? last.effort : (levels.includes(def.effort) ? def.effort : "");
     const r = await api("/api/desk/create", {cwd: $("n-cwd").value, title: $("n-title").value, provider: p, group_id:newGroup?.id,
                                              model, mode, effort});
     $("d-new").close(); await openThread(r.thread.id); input.focus();

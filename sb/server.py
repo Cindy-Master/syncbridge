@@ -25,7 +25,7 @@ from pathlib import Path
 
 from . import quota, usage
 from .core import App, UserError
-from .desk import checkpoints, connect, local_links, vcs
+from .desk import checkpoints, connect, local_links, tool_prefs, vcs
 from .desk.project_scripts import ProjectScripts
 from .desk.tool_api import bind_browser, check_browser_url, supports_browser
 from .desk.tools_config import ToolsConfig
@@ -140,6 +140,8 @@ def _desk_send(desk, body):
 _CHAT_DEFAULTS = {"follow": "queue", "sendKey": "enter", "theme": "system"}
 _SETTINGS = {
     "about": {}, "tools": {}, "preferences": {}, "connect": {}, "connect_login": {"tool": str},
+    "connect_one": {"tool": str}, "connect_logout": {"tool": str},
+    "connect_prefs": {"tool": str, "enabled": bool, "exe": str, "model": str, "effort": str},
     "save_preferences": {"keys": dict, "tools": str, **dict.fromkeys(_CHAT_DEFAULTS, str)},
     "open_web": {"url": str},
     "server_add": {"name": str, "config": dict},
@@ -327,6 +329,15 @@ class _DeskSettings:
             return {"version": _version(), "state": str(env.state)}
         if action == "connect":   # 工具接入页：三家装没装、登没登录
             return {"tools": connect.status()}
+        if action in ("connect_one", "connect_logout", "connect_prefs"):
+            try:
+                if action == "connect_one":   # 一家一家查，页面先画出卡片，查好一家填一家
+                    return connect.check(b["tool"])
+                if action == "connect_logout":
+                    return connect.logout(b["tool"])
+                return tool_prefs.save(b["tool"], enabled=b["enabled"], exe=b["exe"], model=b["model"], effort=b["effort"])
+            except ValueError as e:
+                raise UserError(str(e)) from None
         if action == "connect_login":
             try:
                 return connect.login(b["tool"])

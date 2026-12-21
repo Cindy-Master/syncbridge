@@ -25,7 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import get_args
 
-from . import handoff
+from . import handoff, tool_prefs
 
 # 派活和取消仍走用户确认，不能因服务名相同就放行所有操作。
 _PASSIVE_TOOLS = ("thread_read", "thread_search", "delegate_capabilities", "task_status")
@@ -416,7 +416,7 @@ class ClaudeAdapter:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
         # 只取 initialize，不发 query，不加载工作区设置或挂接项目工具。
         with tempfile.TemporaryDirectory() as cwd:
-            opts = ClaudeAgentOptions(cwd=cwd, setting_sources=[],
+            opts = ClaudeAgentOptions(cwd=cwd, setting_sources=[], cli_path=tool_prefs.exe("claude") or None,
                                       extra_args={"no-session-persistence": None, "strict-mcp-config": None})
             async with self._connect(ClaudeSDKClient(options=opts)) as client:
                 return (await client.get_server_info() or {}).get("models") or []
@@ -643,6 +643,7 @@ class ClaudeAdapter:
         if effort:
             extra["effort"] = effort
         opts = ClaudeAgentOptions(cwd=cwd, model=model or None, resume=native_id or None,
+                                  cli_path=tool_prefs.exe("claude") or None,   # 工具接入页里指定了程序位置就用它
                                   permission_mode=_CLAUDE_MODES.get(tier, "default"), can_use_tool=can_use_tool,
                                   include_partial_messages=True, setting_sources=["user", "project", "local"],
                                   # 中途插话时，一轮会有不止一个「结束」：等所有发出的消息都答完、Claude 空下来才算这一轮结束
@@ -1089,6 +1090,7 @@ class CodexAdapter(_RpcAdapter):
     def __init__(self, exe_finder=None):
         super().__init__()
         self._exe_finder = exe_finder
+        self._rpc_custom = ""   # 现在开着的 app-server 是不是用工具接入页指定的程序起的
         self._lock = threading.Lock()
         self._turns: dict[str, dict] = {}   # Codex 会话编号 → 当前这一轮的状态
         self.commands_version = 0
@@ -1108,7 +1110,7 @@ class CodexAdapter(_RpcAdapter):
         if self._exe_finder:
             return self._exe_finder()
         from ..context import codex_exe
-        return codex_exe()
+        return tool_prefs.exe("codex") or codex_exe()
 
     def _desk_rpc(self):
         if self._shutdown:
@@ -1119,9 +1121,12 @@ class CodexAdapter(_RpcAdapter):
         # 调用方仍可在 Desk 退出后显式重连归档会话，自己负责 close。
         explicit = self._shutdown
         with self._lock:
-            if self._rpc is not None and self._rpc.alive() and not self._turns and _exe_gone(self._rpc):
+            custom = "" if self._exe_finder else tool_prefs.exe("codex")
+            if self._rpc is not None and self._rpc.alive() and not self._turns and (
+                    _exe_gone(self._rpc) or custom != self._rpc_custom):
                 # Codex 桌面版自动更新后会删掉旧版本目录，还开着的旧进程找不到它自带的组件
                 # （例如读文件用的 codex-code-mode-host.exe）。没有正在跑的一轮时换成现在安装的那份。
+                # 工具接入页里改了程序位置，也在空下来时换。
                 self._rpc.close()
                 self._rpc = None
             if self._rpc is None or not self._rpc.alive():
@@ -1136,6 +1141,7 @@ class CodexAdapter(_RpcAdapter):
                     rpc.close()
                     raise
                 self._rpc = rpc
+                self._rpc_custom = custom
                 self._rpc.on_notify = self._notify
                 self._rpc.on_request = self._request
             return self._rpc
