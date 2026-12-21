@@ -193,6 +193,18 @@ def _kill_at(deadline):
     return min(now + _EXIT_GRACE, deadline - min(1, max(0, deadline - now) / 4))
 
 
+def _record_claude_quota(sink, info):
+    """对话里报来的额度事件记下来（只记额度字段），主动查不到 /usage 时额度页还有东西可显示。"""
+    state = getattr(getattr(sink, "desk", None), "state", None)
+    if info is None or state is None:
+        return
+    try:
+        from .. import quota
+        quota.record_claude_rate_limit(info, state_dir=state)
+    except Exception:
+        pass   # 记不下来不影响这一轮对话
+
+
 _CLAUDE_FRAME_TYPES = frozenset({
     "system", "assistant", "user", "result", "prompt_suggestion", "stream_event",
     "control_request", "control_response", "control_cancel_request", "keep_alive",
@@ -563,6 +575,10 @@ class ClaudeAdapter:
         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
                                       PermissionResultDeny, ResultMessage, StreamEvent, SystemMessage, TextBlock,
                                       ToolResultBlock, ToolUseBlock, UserMessage)
+        try:
+            from claude_agent_sdk import RateLimitEvent
+        except ImportError:   # 旧版 SDK 没有额度事件
+            RateLimitEvent = ()
         prompt = user_text
         ctx = handoff.as_text(history, tools_used) if history else ""
         if ctx:
@@ -739,6 +755,8 @@ class ClaudeAdapter:
                             owner.item(f"tool:{block.tool_use_id}", None, None,
                                        {"output": (out or "")[-20_000:], "exit_code": 1 if block.is_error else 0},
                                        "error" if block.is_error else "done")
+                elif isinstance(msg, RateLimitEvent):
+                    _record_claude_quota(sink, getattr(msg, "rate_limit_info", None))
                 elif isinstance(msg, ResultMessage):
                     sink.usage = _claude_usage(msg, snapshot, snapshot_model)
                     completed = True

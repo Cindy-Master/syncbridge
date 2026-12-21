@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .context import codex_exe
@@ -324,12 +324,111 @@ def record_claude_rate_limit(info, *, state_dir=None):
         _CACHE.pop((path.parent, "claude"), None)
 
 
+# ---------- Claude：主动查 /usage ----------
+# 通过 SDK 发 /usage 是 Claude Code 的本地命令，不调模型、不花钱（2026-12-20 实测：花费 0、轮数 0）。
+# 一定要走 SDK：用 claude -p "/usage" 会被当成一句话发给模型（实测花了约 0.38 美元）。
+# 加 --print --no-session-persistence 不在 Claude Code 的历史里留会话；限定 haiku、最多一轮，万一被当成提问也只花一点点。
+_CLAUDE_LINE = re.compile(r"^\s*Current (session|week)(?:\s*\(([^)]*)\))?\s*:\s*(\d+(?:\.\d+)?)\s*%\s*used\b(.*)$", re.I)
+_CLAUDE_RESET = re.compile(r"resets\s+(?:(?P<mon>[A-Za-z]{3,9})\.?\s+(?P<day>\d{1,2}),?\s*(?:at\s+)?)?"
+                           r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)\s*(?:\((?P<tz>[^)]+)\))?", re.I)
+
+
+def _claude_reset(rest, now=None):
+    """把「resets Dec 23, 9pm (America/Los_Angeles)」换成 Unix 秒；换不了时返回 None 和原文。"""
+    m = _CLAUDE_RESET.search(rest or "")
+    if not m:
+        return None, ""
+    text = rest[m.start() + len("resets"):m.end()].strip()
+    try:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(m["tz"]) if m["tz"] else None
+        now = now.astimezone(zone) if now else (datetime.now(zone) if zone else datetime.now().astimezone())
+        hour = int(m["h"]) % 12 + (12 if m["ap"].lower() == "pm" else 0)
+        when = now.replace(hour=hour, minute=int(m["m"] or 0), second=0, microsecond=0)
+        if m["mon"]:
+            when = when.replace(month=datetime.strptime(m["mon"][:3].title(), "%b").month, day=int(m["day"]))
+            if when < now - timedelta(days=1):
+                when = when.replace(year=when.year + 1)
+        elif when <= now:
+            when += timedelta(days=1)
+        return int(when.timestamp()), text
+    except Exception:
+        return None, text
+
+
+def parse_claude_usage(text, now=None):
+    rows = []
+    for line in (text or "").splitlines():
+        m = _CLAUDE_LINE.match(line)
+        if not m:
+            continue
+        kind, group, used, rest = m.groups()
+        group = (group or "").strip()
+        if kind.lower() == "session":
+            label = "5 小时"
+        else:
+            label = "每周" + ("（全部模型）" if group.lower() == "all models" else f"（{group}）" if group else "")
+        reset, raw = _claude_reset(rest, now)
+        row = _row("claude", label, float(used), reset)
+        if reset is None and raw:
+            row["resets_text"] = raw
+        rows.append(row)
+    return rows
+
+
+def claude_quota(state=None):
+    try:
+        import asyncio
+        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ResultMessage
+    except ImportError:
+        return _failure("没装 Claude Agent SDK")
+    cwd = (Path(state) if state else Env().state) / "claude-usage"
+    cwd.mkdir(parents=True, exist_ok=True)
+
+    async def ask():
+        opts = ClaudeAgentOptions(cwd=str(cwd), model="haiku", allowed_tools=[], max_turns=1,
+                                  extra_args={"print": None, "no-session-persistence": None})
+        async with ClaudeSDKClient(opts) as client:
+            await client.query("/usage")
+            async for msg in client.receive_response():
+                if isinstance(msg, ResultMessage):
+                    return msg
+        return None
+
+    try:
+        msg = asyncio.run(asyncio.wait_for(ask(), 60))
+    except Exception as e:
+        return _failure(f"没能向 Claude 查额度（{type(e).__name__}）")
+    if msg is None or msg.is_error:
+        return _failure("Claude 没有返回额度")
+    windows = parse_claude_usage(msg.result)
+    if not windows:
+        return _failure("Claude 没给出额度窗口（用 API Key 登录时不按订阅计额度）")
+    return {"windows": windows}
+
+
+def _claude(state):
+    """先主动查 /usage；查不到再退回对话里报来的额度事件。"""
+    result = claude_quota(state)
+    if result["windows"]:
+        return result
+    fallback = read_claude_rate_limit(state_dir=state)
+    if fallback["windows"]:
+        return fallback
+    if fallback.get("reason") == _NO_EVENT:   # 只是对话里还没报过：说主动查询为什么没成就够了
+        return result
+    return _failure(result["reason"] + "；" + fallback["reason"])
+
+
+_NO_EVENT = "对话里还没报过 Claude 的额度"
+
+
 def read_claude_rate_limit(*, state_dir=None):
     try:
         path = (Path(state_dir) if state_dir else Env().state) / "claude-rate-limit.json"
         event = _obj(json.loads(path.read_text("utf-8")))
     except FileNotFoundError:
-        return _failure("Claude 只在对话里报额度，还没收到")
+        return _failure(_NO_EVENT)
     except (OSError, ValueError, RecursionError):
         return _failure("Claude 额度记录读取失败")
     recorded = event.get("recorded_at")
@@ -393,6 +492,6 @@ def quotas(app=None):
         else:
             _CACHE.pop((state, "antigravity"), None)
             agy = _failure("Antigravity 额度开关未开启")
-        with _EVENT_LOCK:
-            claude = _cached(state, "claude", lambda: read_claude_rate_limit(state_dir=state))
+        # 不放在 _EVENT_LOCK 里：查一次最多 60 秒，别挡住对话里写额度事件（那边是整体替换文件，读不用锁）
+        claude = _cached(state, "claude", lambda: _claude(state))
         return {"codex": codex, "antigravity": agy, "claude": claude}

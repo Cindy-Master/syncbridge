@@ -1029,7 +1029,8 @@ async function loadQuota(box, signal){
       }
       if (group.reason) row.append(hint(group.reason));
       for (const w of group.windows){
-        const reset = w.resets_at ? new Date(w.resets_at * 1000).toLocaleString("zh-CN") + " 重置" : "重置时间未知";
+        const reset = w.resets_at ? new Date(w.resets_at * 1000).toLocaleString("zh-CN") + " 重置"
+          : w.resets_text ? w.resets_text + " 重置" : "重置时间未知";
         row.append(h("p", {}, w.window + " · 已用 " + w.used_percent + "%" + (w.plan ? " · 套餐 " + w.plan : "")),
           h("progress", {max:100, value:w.used_percent, "aria-label":name + " " + w.window}), hint(reset));
       }
