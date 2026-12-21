@@ -2,7 +2,7 @@
 
 # 同桥 · SyncBridge
 
-**一个对话里随时在 Claude Code、Codex、Antigravity 之间换着用；两台 Windows 电脑之间互通 AI 上下文和设置。**
+**一个对话里随时在 Claude Code、Codex、Antigravity、DeepSeek Harness 之间换着用；两台 Windows 电脑之间互通 AI 上下文和设置。**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6)
@@ -10,7 +10,7 @@
 
 </div>
 
-同桥运行在你自己的电脑上，没有账号，自身也不上报数据。它把你已经装好的 Claude Code、Codex、Antigravity 接进同一个对话台：一个对话里可以随时换工具接着做；让一个 AI 把活派给另一个，或者让两个对话互相商量。你有两台电脑的话，它还能经你自己的服务器，把三家的上下文、SSH 凭证和项目文件夹在两台之间加密互传。
+同桥运行在你自己的电脑上，没有账号，自身也不上报数据。它把你已经装好的 Claude Code、Codex、Antigravity、DeepSeek Harness 接进同一个对话台：一个对话里可以随时换工具接着做；让一个 AI 把活派给另一个，或者让两个对话互相商量。你有两台电脑的话，它还能经你自己的服务器，把三家的上下文、SSH 凭证和项目文件夹在两台之间加密互传。
 
 ## 目录
 
@@ -27,7 +27,7 @@
 
 | | |
 |---|---|
-| 💬 **一个对话，三家随时换** | 同一个对话里切换 Claude Code、Codex、Antigravity，之前的内容自动交接；模型、思考等级、权限随时调 |
+| 💬 **一个对话，四家随时换** | 同一个对话里切换 Claude Code、Codex、Antigravity、DeepSeek Harness，之前的内容自动交接；模型、思考等级、权限随时调 |
 | 🤝 **派活与对话互通** | 输入 `@` 选一个工具和模型，再点选思考等级，主对话会把子任务派过去，做完叫醒主对话；两个已有的对话也能直接发消息，答完自动回信 |
 | 🧰 **右栏工具** | 本轮改动和快照、项目文件、终端、内置浏览器、旁聊；每一轮前后自动拍快照，可以「从这里重来」 |
 | 🔄 **两台电脑同步** | Claude Code、Codex、Antigravity 的上下文、SSH 凭证、项目文件夹、软件清单，经你自己的中转服务器加密互传；可选加密的云端存储，两台不用同时开机 |
@@ -36,7 +36,7 @@
 
 ## 快速开始
 
-**你需要：** Windows 10/11 x64、[Git](https://git-scm.com/)、[Python 3.11 或更新版本](https://www.python.org/downloads/)（安装时勾选「Add python.exe to PATH」），以及 Claude Code、Codex、Antigravity 里至少一家（见[接入 AI 工具](#接入-ai-工具)）。
+**你需要：** Windows 10/11 x64、[Git](https://git-scm.com/)、[Python 3.11 或更新版本](https://www.python.org/downloads/)（安装时勾选「Add python.exe to PATH」），以及 Claude Code、Codex、Antigravity、DeepSeek Harness 里至少一家（见[接入 AI 工具](#接入-ai-工具)）。
 
 ```powershell
 git clone https://github.com/Cindy-Master/syncbridge.git
@@ -87,6 +87,7 @@ python -m pip install --user -r requirements.txt
 | 接 Claude Code | Anthropic 官方的 Claude Agent SDK（自带 Claude Code） |
 | 接 Codex | Codex 自带的本机服务 app-server；交接时把历史作为模型能看到的消息放进会话 |
 | 接 Antigravity | 命令行版 `agy` 的 ACP 模式，启动时关闭遥测；原生对话存在命令行版自己的目录里 |
+| 接 DeepSeek Harness | `dsh --profile acp` 的标准 ACP，启动时关掉它的会话上传；查模型清单用的临时会话放在同桥自己的目录里，查完删掉，不进 dsh 的历史 |
 | 确认 | 工具要你确认的操作在页面上弹出卡片，由你决定，不替你自动同意 |
 
 对话台的交互参考了开源项目 [T3 Code](https://github.com/pingdotgg/t3code)（MIT），代码是逐行读懂后自己重写的，没有复制源码，也没有带上它的账号和统计上报。
@@ -109,6 +110,9 @@ python -m pip install --user -r requirements.txt
 | Claude Code | `python -m pip install --user claude-agent-sdk`（快速开始里已经装了，SDK 自带 Claude Code） | `claude auth login`，或在工具接入页点「登录」 |
 | Codex | 从微软应用商店装 Codex 并打开一次；或装好 Node.js 后 `npm install -g @openai/codex` | `codex login` |
 | Antigravity | 在 PowerShell 里运行 `irm https://antigravity.google/cli/install.ps1 \| iex`（命令行版 `agy`，不需要开着桌面版） | `agy login` |
+| DeepSeek Harness | 装好 [Node.js](https://nodejs.org/) 24.22.3 或更新版本后 `npm install -g @deepseek-ai/dsh` | 没有登录这一步：模型和密钥写在 dsh 自己的配置里（DeepSeek API 密钥，或自定义的模型网关），卡片上点「打开配置文件夹」 |
+
+DeepSeek Harness 的几点不同：它的权限档在新开会话时就定下，中途换档时同桥会另开一个会话并把前面的对话交接过去；它不能在一轮进行中插话，也没有 `/compact`、计划模式和自动审查。同桥用的是它的 acp 配置，只在 dsh 网页版里加的模型同桥看不到。
 
 ## 两台电脑互通
 
@@ -198,7 +202,7 @@ Codex 还多处理了三件事，都是实测才发现的：会话内容库也�
 
 ## 隐私与安全
 
-- **没有账号，同桥自身不上报数据。** 启动 Antigravity 时关掉它的遥测。Claude Code 和 Codex 按它们自己的设置联网。
+- **没有账号，同桥自身不上报数据。** 启动 Antigravity 和 DeepSeek Harness 时关掉它们的遥测。Claude Code 和 Codex 按它们自己的设置联网。
 - **对话只存在本机。** 本机页面只接受本机访问，每个请求都要带页面令牌。
 - **同步只经过你自己的服务器。** 中转只转发加密流量；云端存的是加密后的内容，密码只在你的电脑上。
 - **AI 动手前按你的权限来。** 要确认的操作会弹卡片让你点；派出去的子任务的权限不会高过主对话。
@@ -210,6 +214,7 @@ Codex 还多处理了三件事，都是实测才发现的：会话内容库也�
 - **同一个 Claude Code 会话不要在别的窗口开着的时候在同桥里接着聊。** 同桥会检查出来并停下提示，先关掉那边再发。
 - **Claude Code 的项目记忆按项目的完整路径归档。** 两台的用户名和项目位置要一致，项目记忆才对得上。
 - **Antigravity 的数据库合并只验证到数据库层面。** 第一次真实合并后，请在 Antigravity 里打开几个从对面来的对话看看；有问题可以从备份恢复。
+- **DeepSeek Harness 只接进了对话台。** 跨工具续聊和两台电脑同步还不包括它的对话。
 - 软件清单靠 Windows 自带的 winget 识别，绿色版和 winget 认不出的软件不在清单里。
 
 ## 项目结构
