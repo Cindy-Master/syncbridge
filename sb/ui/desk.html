@@ -163,7 +163,19 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .md a{color:var(--accent);text-decoration:none} .md a:hover{text-decoration:underline}
 .md .lnk{color:var(--accent)}
 .md a.lnk{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
-#d-link{max-width:min(560px,92vw)} #d-link code{word-break:break-all} #d-link ul{margin:6px 0;padding-left:20px}
+#d-link{width:min(520px,calc(100% - 40px));padding:18px 20px}
+#d-link .lk-head{display:flex;gap:12px;align-items:flex-start}
+#d-link .lk-ico{flex:none;width:38px;height:38px;border-radius:10px;background:var(--accent-weak);color:var(--accent);display:grid;place-items:center}
+#d-link .lk-ico svg{width:20px;height:20px}
+#d-link .lk-name{font-weight:600;font-size:15px;line-height:1.4;word-break:break-all;margin:0}
+#d-link .lk-kind{font-size:12.5px;color:var(--sub);margin-top:2px}
+#d-link .lk-x{margin-left:auto;flex:none;font-size:15px;line-height:1;padding:6px 8px}
+#d-link .lk-path{display:flex;gap:6px;align-items:flex-start;margin:14px 0 0;padding:8px 6px 8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);font:12px/1.55 var(--mono);color:var(--sub)}
+#d-link .lk-path span{flex:1;min-width:0;word-break:break-all;user-select:text}
+#d-link .lk-path button{flex:none;padding:2px 5px}
+#d-link .lk-note{font-size:13px;color:var(--sub);margin:12px 0 0;line-height:1.6}
+#d-link .lk-note strong{color:var(--text)} #d-link ul{margin:4px 0 0;padding-left:20px}
+#d-link .dbar{flex-wrap:wrap;margin-top:18px} #d-link .dbar button{white-space:nowrap} #d-link .dbar:empty{display:none}
 .md table{border-collapse:collapse;margin:.7em 0;display:block;overflow-x:auto;max-width:100%}
 .md th,.md td{border-bottom:1px solid var(--line);padding:6px 16px 6px 0;text-align:left;vertical-align:top}
 .md th{font-weight:600}
@@ -496,7 +508,7 @@ dialog h3{margin:0 0 12px;font-size:16px}
   <button class="choice" id="rewind-files">连文件一起退回<span class="small muted" id="rewind-reason"></span></button>
   <div class="dbar"><button id="rewind-cancel">取消</button></div>
 </dialog>
-<dialog id="d-link" aria-labelledby="link-title"><h3 id="link-title"></h3><div id="link-body"></div><div class="dbar" id="link-bar"></div></dialog>
+<dialog id="d-link" aria-labelledby="link-title"><div id="link-body"></div><div class="dbar" id="link-bar"></div></dialog>
 <dialog id="d-new"><h3>新对话</h3>
   <div class="small muted">项目目录（工具在这个目录里干活）</div>
   <div class="pick" style="margin-top:4px"><input type="text" id="n-cwd" placeholder="C:\Users\...\项目"><button id="n-pick">选择文件夹</button></div>
@@ -1836,6 +1848,9 @@ function localHref(href){
   return /[\\/]/.test(s) || /\.[a-z0-9]{1,8}(?:[:#][\w-]*)?$/i.test(s);
 }
 const LINK_TEXT = /\.(txt|md|csv|tsv|log|json|xml|ya?ml|toml|ini)$/i;
+const LINK_KINDS = [[/\.pdf$/i, "PDF 文档"], [/\.(docx?|odt|rtf)$/i, "Word 文档"], [/\.(xlsx?|ods|csv|tsv)$/i, "表格"],
+  [/\.(pptx?|odp)$/i, "演示文稿"], [/\.(png|jpe?g|gif|bmp|webp|tiff?|ico|heic)$/i, "图片"], [/\.(mp4|mkv|mov|avi|webm|wmv)$/i, "视频"],
+  [/\.(mp3|wav|flac|m4a|aac|ogg)$/i, "音频"], [/\.(zip|7z|rar)$/i, "压缩包"], [LINK_TEXT, "文本"]];
 async function localLink(href){
   const id = cur?.id;
   if (!id) return;
@@ -1848,30 +1863,37 @@ async function localLink(href){
     return;
   }
   const dialog = $("d-link"), body = $("link-body"), bar = $("link-bar");
-  $("link-title").textContent = d.name || d.path;
-  const rows = [h("p", {}, h("code", {}, d.path))];
-  if (!d.exists) rows.push(h("p", {class: "muted"}, d.parent_exists ? "这个文件现在不在了，可以打开它原来所在的文件夹。" : "这个文件和它所在的文件夹都不在了。"));
+  const kind = d.is_dir ? "文件夹" : d.kind === "rdp" ? "远程桌面连接" : d.kind === "other" ? "程序、脚本或其他文件"
+    : (LINK_KINDS.find(([re]) => re.test(d.name)) || [, "文件"])[1];
+  const where = [kind, d.inside ? "在这个项目里" : "在项目外", d.exists ? "" : "已经不在了"].filter(Boolean).join(" · ");
+  const notes = [];
+  if (!d.exists) notes.push(d.parent_exists ? "可以打开它原来所在的文件夹看看。" : "它所在的文件夹也不在了。");
   else if (d.kind === "rdp"){
     const r = d.rdp || {};
-    rows.push(h("p", {}, "这是远程桌面连接文件，打开后会连接：", h("strong", {}, r.address || "（文件里没写地址）"),
-      r.gateway ? "（经过网关 " + r.gateway + "）" : "", r.username ? "，用户名 " + r.username : ""));
-    rows.push(r.shares?.length
-      ? h("div", {}, "连上后会把本机的这些共享给远程电脑：", h("ul", {}, ...r.shares.map(s => h("li", {}, s))))
-      : h("p", {class: "muted"}, "文件里没有设置共享本机的剪贴板、磁盘等。"));
-    rows.push(h("p", {class: "muted small"}, "只连你认识的机器。Windows 还会再弹一次安全提示。"));
-  } else if (d.kind === "other") rows.push(h("p", {class: "muted"}, "这类文件可能是程序或脚本，不从对话里直接打开；可以在资源管理器里看。"));
-  body.replaceChildren(...rows);
+    notes.push(h("div", {}, "打开后会连接 ", h("strong", {}, r.address || "（文件里没写地址）"),
+      r.gateway ? "（经过网关 " + r.gateway + "）" : "", r.username ? "，用户名 " + r.username : "", "。"));
+    notes.push(r.shares?.length
+      ? h("div", {}, "会把本机的这些共享给远程电脑：", h("ul", {}, ...r.shares.map(s => h("li", {}, s))))
+      : h("div", {}, "不共享本机的剪贴板、磁盘等。"));
+    notes.push(h("div", {}, "只连你认识的机器；Windows 还会再弹一次安全提示。"));
+  } else if (d.kind === "other") notes.push("这类文件可能是程序或脚本，不从对话里直接打开，可以在资源管理器里看。");
+  body.replaceChildren(
+    h("div", {class: "lk-head"}, h("div", {class: "lk-ico"}, d.is_dir ? ICON.folder() : ICON.file()),
+      h("div", {style: "min-width:0"}, h("p", {class: "lk-name", id: "link-title"}, d.name || d.path), h("div", {class: "lk-kind"}, where)),
+      h("button", {class: "ghost lk-x", title: "关闭（Esc）", "aria-label": "关闭", onclick: () => dialog.close()}, "✕")),
+    h("div", {class: "lk-path"}, h("span", {}, d.path),
+      h("button", {class: "ghost", title: "复制路径", "aria-label": "复制路径", onclick: () => copy(d.path)}, ICON.copy())),
+    ...notes.map(n => h("div", {class: "lk-note"}, n)));
   const act = (action, done) => async () => {
     try { await api("/api/desk/local-link", {thread: id, href, action}); dialog.close(); if (done) toast(done); }
     catch (e){ toast(e.message); }
   };
-  const buttons = [h("button", {onclick: () => dialog.close()}, "关闭"),
-    h("button", {onclick: () => { copy(d.path); dialog.close(); }}, "复制路径")];
-  if (d.exists || d.parent_exists) buttons.push(h("button", {onclick: act("reveal")}, "在资源管理器中显示"));
-  if (d.inside && d.exists && !d.is_dir) buttons.push(h("button", {onclick: () => { dialog.close(); setPanel(true, {kind: "file", path: d.rel}); }}, "在右栏查看"));
-  if (d.exists && d.kind === "rdp") buttons.push(h("button", {class: "primary", onclick: act("open", "正在打开远程桌面…")}, "连接远程桌面"));
-  else if (d.exists && d.kind === "open") buttons.push(h("button", {class: "primary", onclick: act("open")}, "用默认程序打开"));
-  else if (d.exists && d.kind === "dir") buttons.push(h("button", {class: "primary", onclick: act("open")}, "打开文件夹"));
+  // 左边次要、右边主要；右栏只能看文本，打不开的二进制文件不给「在右栏查看」（文本文件根本不会弹这个框）
+  const buttons = [];
+  if (d.exists || d.parent_exists) buttons.push(h("button", {onclick: act("reveal")}, d.exists ? "在资源管理器中显示" : "打开所在文件夹"));
+  const primary = !d.exists ? null : d.kind === "rdp" ? ["连接远程桌面", "正在打开远程桌面…"]
+    : d.kind === "open" ? ["用默认程序打开"] : d.kind === "dir" ? ["打开文件夹"] : null;
+  if (primary) buttons.push(h("span", {class: "sp"}), h("button", {class: "primary", onclick: act("open", primary[1])}, primary[0]));
   bar.replaceChildren(...buttons);
   dialog.showModal();
 }
