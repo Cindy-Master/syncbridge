@@ -252,6 +252,13 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .usage-wrap{max-width:980px;margin:auto;font-variant-numeric:tabular-nums}
 .usage-head,.usage-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .usage-head h2{margin:0 auto 0 0}
+.connect-card .cc-head{display:flex;align-items:center;gap:10px} .connect-card h3{margin:0;flex:1}
+.cc-state{font-size:12.5px;padding:2px 10px;border-radius:99px;white-space:nowrap}
+.cc-state.ok{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)} .cc-state.warn{background:var(--warn-weak);color:var(--warn)} .cc-state.bad{background:var(--bad-weak);color:var(--bad)}
+.cc-why{margin:10px 0 2px;font-weight:600}
+.cc-cmd{display:flex;gap:6px;align-items:center;margin:8px 0 0;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2)}
+.cc-cmd code{flex:1;min-width:0;word-break:break-all;font:12.5px/1.5 var(--mono)}
+.menu .why .link-btn{padding:0 2px;color:var(--accent);font-size:inherit}
 .usage-card{margin-top:18px;padding:18px;border:1px solid var(--line);background:var(--card);border-radius:16px;overflow:auto}
 .usage-card h3{margin:0 0 12px}
 .usage-card label,#price-form label{display:flex;gap:10px;align-items:center;padding:9px 0}
@@ -1216,8 +1223,51 @@ function confirmAction(title, content, label){
   });
 }
 
-const settingsTabs = {chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", archive:"归档", about:"关于"};
-let settingsTab = "tools";
+const settingsTabs = {connect:"工具接入", chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", archive:"归档", about:"关于"};
+let settingsTab = "connect";
+function openConnect(){
+  settingsTab = "connect";
+  if (page === "settings") loadSettings("connect"); else showPage("settings");
+}
+// 工具接入：每家一张卡片写清楚能不能用；没登录点「登录」开它自己的登录窗口，没装给官方安装命令
+let connectTimer = null;
+async function renderConnect(box, data){
+  clearTimeout(connectTimer);
+  box.append(hint("同桥用你电脑上的 Claude Code、Codex、Antigravity 来对话。接好任意一家就能开始用；哪家没接好，照卡片上的提示点一下。"));
+  const states = {ready:["可以用", "ok"], login:["没登录", "warn"], missing:["没装", "bad"], error:["有问题", "bad"]};
+  let waiting = false;
+  for (const tool of data.tools){
+    const [label, tone] = states[tool.state] || ["未知", "bad"];
+    const card = h("section", {class:"usage-card connect-card", "data-tool":tool.id},
+      h("div", {class:"cc-head"}, picon(tool.id), h("h3", {}, tool.label), h("span", {class:"cc-state " + tone}, label)),
+      tool.detail ? hint(tool.detail) : null);
+    if (tool.state === "ready"){ box.append(card); continue; }
+    card.append(h("p", {class:"cc-why"}, tool.why || ""));
+    if (tool.state === "login" || tool.state === "error"){
+      if (tool.logging_in) waiting = true;
+      card.append(h("p", {class:"small muted"}, tool.logging_in
+        ? "登录窗口已经打开：照里面的提示做完（一般会打开浏览器让你确认），这里会自动刷新。"
+        : "点「登录」会打开一个命令窗口，照提示登完它会自己关掉，这里会自动变成「可以用」。"),
+        h("div", {class:"dbar", style:"justify-content:flex-start"},
+          h("button", {class:"primary", disabled:tool.logging_in, onclick:async () => {
+            try { await deskPost("connect_login", {tool:tool.id}); loadSettings("connect"); }
+            catch (e){ toast(e.message); }
+          }}, tool.logging_in ? "等你登录…" : "登录"),
+          h("button", {onclick:() => loadSettings("connect")}, "重新检测")));
+    } else {
+      const ins = tool.install || {};
+      card.append(h("p", {class:"small muted"}, ins.note || ""),
+        h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
+          h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
+        h("div", {class:"dbar", style:"justify-content:flex-start"},
+          ins.url ? h("button", {onclick:async () => { try { await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
+          h("button", {onclick:() => loadSettings("connect")}, "装好了，重新检测")));
+    }
+    box.append(card);
+  }
+  // 登录窗口开着时每 3 秒查一次，登好了自己刷新；离开这一页就不再查
+  if (waiting) connectTimer = setTimeout(() => { if (page === "settings" && settingsTab === "connect") loadSettings("connect"); }, 3000);
+}
 async function loadSettings(tab = settingsTab){
   if (page !== "settings") return;
   settingsTab = tab;
@@ -1233,6 +1283,7 @@ async function loadSettings(tab = settingsTab){
     if (tab === "appearance") await renderAppearance(box);
     if (tab === "snooze") renderPresets(box,(await api("/api/desk/snooze_presets")).presets);
     if (tab === "tools") renderTools(box, await deskPost("tools"));
+    if (tab === "connect") await renderConnect(box, await deskPost("connect"));
     if (tab === "about"){
       const data = await deskPost("about");
       box.append(usageCard("同桥", "版本 · " + data.version, h("h4", {}, "数据目录"), h("code", {}, data.state)));
@@ -1784,7 +1835,8 @@ function openMenu(id){
       ...(p.available ? [{id: "", label: "默认"}, ...p.models].map(m => h("button", {class: "opt" + (picked(p.id,m.id) ? " on" : ""), "data-pick": `${p.id}:${m.id}`,
           onclick:e => pickModel(e,p.id,m.id)},
           m.label + (m.default ? "（它的默认）" : "")))
-        : [h("div", {class: "why"}, "用不了：" + (p.why || "未知原因"))])]));
+        : [h("div", {class: "why"}, "用不了：" + (p.why || "未知原因") + " ",
+             h("button", {class: "ghost link-btn", onclick:e => { e.stopPropagation(); box.hidden = true; openConnect(); }}, "去接入"))])]));
   } else if (id === "m-effort"){
     const levels = effortOptions();
     if (!levels.length) return toast("当前模型没有可选的思考等级");
