@@ -3037,7 +3037,15 @@ function queueBox(){
     !running || cur.queue_paused ? h("div", {class: "paused"}, "排着的消息停住了", h("span", {class: "sp"}), btn("继续", () => api("/api/desk/resume", {thread: cur.id}), "primary")) :
       h("div", {class: "qhead"}, `排队 ${queue.length} 条 · 这一轮做完自动发`),
     ...queue.map(q => h("div", {class: "qi", "data-q": q.id}, picon(q.provider), h("span", {class: "qt", title: q.text}, q.text),
-      btn(running && running.provider === q.provider ? "插进去" : "现在发", () => now(q)), btn("改", () => edit(q)), btn("删", () => del(q), "danger"))));
+      sendNow(q), btn("改", () => edit(q)), btn("删", () => del(q), "danger"))));
+  // 插不进去的情况事先说清楚，别让人点了再报错：Antigravity 不支持一轮进行中插话；换工具的要等这一轮做完
+  function sendNow(q){
+    if (!running) return btn("现在发", () => now(q));
+    const name = NAMES[running.provider] || running.provider;
+    const why = running.provider !== q.provider ? `现在是 ${name} 在跑，换工具的消息要等这一轮做完`
+      : P[q.provider]?.steer === false ? `${name} 不支持在一轮进行中插话，这一轮做完会自动发出；等不及的话先停下这一轮，再点「继续」` : "";
+    return why ? h("button", {disabled: true, title: why, "data-why": why}, "做完后发") : btn("插进去", () => now(q));
+  }
 }
 function firstAiInTurn(i){
   let start = -1;
