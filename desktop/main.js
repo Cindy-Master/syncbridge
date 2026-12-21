@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { Backend } = require('./backend');
 const { createBrowser } = require('./browser');
 const { configureLogin } = require('./login');
-const { desktopPort, webLink, localPage, permissionAllowed, readBounds, writeBounds, keptUserData, editMenu, zoomKey } = require('./logic');
+const { desktopPort, webLink, localPage, permissionAllowed, readBounds, writeBounds, keptUserData, editMenu, zoomKey, folderDialog, pickedFolder } = require('./logic');
 
 const testing = process.env.SB_DESKTOP_TEST === '1';
 const dev = process.env.SB_DESKTOP_DEV === '1';
@@ -98,6 +98,13 @@ function installBridge(login) {
 
   handle('sb:auto-get', login.get);
   handle('sb:auto-set', login.set);
+  // 系统自带的选择文件夹窗口，挂在主窗口上；里面能新建文件夹。测试时不弹窗，回一个固定的结果。
+  handle('sb:pick-folder', async start => {
+    const options = folderDialog(start, p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
+    if (testing && process.env.SB_DESKTOP_TEST_PICK !== undefined)
+      return pickedFolder({ canceled: false, filePaths: [process.env.SB_DESKTOP_TEST_PICK] });
+    return pickedFolder(await dialog.showOpenDialog(win, options));
+  });
   handle('sb:notify', (subject, body, id) => {
     if (win.isFocused() || typeof subject !== 'string' || typeof body !== 'string' ||
         typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)) return;

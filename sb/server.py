@@ -25,7 +25,7 @@ from pathlib import Path
 
 from . import quota, usage
 from .core import App, UserError
-from .desk import checkpoints, connect, local_links, tool_prefs, vcs
+from .desk import checkpoints, connect, local_links, projects, tool_prefs, vcs
 from .desk.project_scripts import ProjectScripts
 from .desk.tool_api import bind_browser, check_browser_url, supports_browser
 from .desk.tools_config import ToolsConfig
@@ -42,8 +42,8 @@ $f = New-Object System.Windows.Forms.Form
 $f.TopMost = $true; $f.ShowInTaskbar = $false; $f.Opacity = 0; $f.StartPosition = 'CenterScreen'
 $f.Show(); $f.Activate()
 $d = New-Object System.Windows.Forms.FolderBrowserDialog
-$d.Description = '选择要同步的文件夹'
-$d.ShowNewFolderButton = $false
+$d.Description = '选择文件夹（需要的话可以点「新建文件夹」）'
+$d.ShowNewFolderButton = $true
 $r = $d.ShowDialog($f)
 $f.Close()
 if ($r -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write($d.SelectedPath) }
@@ -856,6 +856,16 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     app.set_option(b.get("key", ""), b.get("value"))
                 elif act == "merge":
                     app.merge_now(b.get("app", ""))
+                elif act == "desk/new_project":   # 新对话窗口里：在选好的上级目录下按名字新建项目文件夹
+                    # 会在磁盘上建文件夹：只认用户在本机页面上点的，不认对话里带 X-SB-Thread 发来的
+                    if not self._terminal_origin_ok() or self.headers.get("X-SB-Thread") is not None:
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    if not isinstance(b, dict) or set(b) != {"parent", "name"} or not all(isinstance(b[k], str) for k in b):
+                        raise UserError("参数不对：要上级目录和项目名")
+                    try:
+                        out.update(projects.create(b["parent"], b["name"]))
+                    except ValueError as e:
+                        raise UserError(str(e)) from None
                 elif act == "desk/create":
                     cwd = _project_directory(b.get("cwd"))
                     try:

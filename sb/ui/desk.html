@@ -358,6 +358,7 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 dialog::backdrop{background:#000a}
 dialog h3{margin:0 0 12px;font-size:16px}
 .pick{display:flex;gap:6px} .pick input{flex:1;min-width:0}
+.n-make{margin-top:8px} .n-make summary{cursor:pointer} .n-make>.muted{margin-top:6px} .n-make .pick{margin-top:4px}
 .dbar{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 .ns{display:flex;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
 .ns .p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -521,6 +522,13 @@ dialog h3{margin:0 0 12px;font-size:16px}
 <dialog id="d-new"><h3>新对话</h3>
   <div class="small muted">项目目录（工具在这个目录里干活）</div>
   <div class="pick" style="margin-top:4px"><input type="text" id="n-cwd" placeholder="C:\Users\...\项目"><button id="n-pick">选择文件夹</button></div>
+  <details id="n-make" class="small n-make"><summary>新建项目文件夹</summary>
+    <div class="muted">放在</div>
+    <div class="pick"><input type="text" id="n-parent" placeholder="C:\Users\...\放项目的文件夹"><button id="n-parent-pick">选择…</button></div>
+    <div class="muted">名字</div>
+    <div class="pick"><input type="text" id="n-name" maxlength="80" placeholder="比如：新网站"><button id="n-make-go">新建</button></div>
+    <div class="muted" id="n-make-hint">建好后初始化成 Git 仓库（快照和「从这里重来」要用），并填到上面的项目目录。</div>
+  </details>
   <div id="n-recent" class="small recent" style="margin-top:8px;max-height:170px;overflow:auto"></div>
   <div class="small muted" style="margin-top:12px">标题（可留空，默认用第一句话）</div>
   <input type="text" id="n-title" style="width:100%;margin-top:4px">
@@ -3894,12 +3902,42 @@ async function fillRecent(box, input){
   const r = await recentProjects();
   box.replaceChildren(...(r.length ? [h("div", {class: "muted"}, "最近的项目：")] : []), ...r.slice(0, 30).map(p => h("div", {}, h("a", {href: "#", onclick: (e) => { e.preventDefault(); input.value = p; }}, p))));
 }
-async function pickInto(input){ toast("请在弹出的窗口里选择文件夹…"); try { const r = await api("/api/pick", {}); if (r.path) input.value = r.path; } catch (e){ toast(e.message); } }
+async function pickInto(input){
+  try {
+    // 桌面版和 Antigravity 一样由程序窗口弹系统自带的选择文件夹窗口，里面能新建文件夹；网页版由后台弹
+    if (window.sbDesktop?.pickFolder){ const path = await sbDesktop.pickFolder(input.value.trim()); if (path) input.value = path; return; }
+    toast("请在弹出的窗口里选择文件夹…");
+    const r = await api("/api/pick", {}); if (r.path) input.value = r.path;
+  } catch (e){ toast(e.message); }
+}
+// 新建项目放在哪：上次用过的；没有就用当前项目所在的那一层
+const PARENT_KEY = "sb-desk-project-parent";
+function parentOf(path){ const up = (path || "").replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, ""); return /^[A-Za-z]:/.test(up) ? (up.length === 2 ? up + "\\" : up) : ""; }
+async function makeProject(){
+  const go = $("n-make-go"), parent = $("n-parent").value.trim(), name = $("n-name").value.trim();
+  go.disabled = true;
+  try {
+    const r = await api("/api/desk/new_project", {parent, name});
+    $("n-cwd").value = r.path;
+    localStorage.setItem(PARENT_KEY, parent);
+    $("n-name").value = "";
+    $("n-make-hint").textContent = r.note || "已新建 " + r.path + "，是一个空的 Git 仓库。";
+    recent = null; fillRecent($("n-recent"), $("n-cwd"));
+    toast("已新建项目文件夹");
+  } catch (e){ toast(e.message); }
+  finally { go.disabled = false; }
+}
+$("n-parent-pick").onclick = () => pickInto($("n-parent"));
+$("n-make-go").onclick = makeProject;
+$("n-name").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); makeProject(); } };
 let newGroup;
 function newDialog(cwd,group){
   newGroup = group;
   $("d-new").querySelector("h3").textContent = group ? "新对话 · " + group.name : "新对话";
   $("n-cwd").value = cwd || ""; $("n-title").value = "";
+  $("n-make").open = false; $("n-name").value = "";
+  $("n-parent").value = localStorage.getItem(PARENT_KEY) || parentOf(cwd);
+  $("n-make-hint").textContent = "建好后初始化成 Git 仓库（快照和「从这里重来」要用），并填到上面的项目目录。";
   $("d-new").showModal(); fillRecent($("n-recent"), $("n-cwd"));
 }
 $("new").onclick = () => newDialog(cur?.cwd);
