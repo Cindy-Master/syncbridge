@@ -764,6 +764,11 @@ class ClaudeAdapter:
                     result_text = msg.result or ""
                     # 以最后一个结果为准（插话时前面一段可能被切断）
                     error = (msg.result or "; ".join(map(str, msg.errors or [])) or (msg.subtype or "出错")) if msg.is_error else None
+                    cancelled = getattr(sink, "cancelled", None)
+                    if (error and msg.subtype == "error_during_execution" and isinstance(cancelled, threading.Event)
+                            and cancelled.is_set()):
+                        # 是用户点了停止：Claude Code 停下后回「执行中断」加内部诊断（[ede_diagnostic] …），不算出错
+                        error = None
             if (suggest and transport and transport["transport"].enabled and completed
                     and not error and not received.is_set()):
                 self._live.pop(thread_id, None)
