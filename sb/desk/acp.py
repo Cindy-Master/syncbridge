@@ -14,7 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import handoff
+from . import handoff, tool_prefs
 from .providers import _LABELS, _RpcAdapter, _RpcError, _servers, _tier_rows, _tokens, command_rows, normalize_mode
 
 _MISSING = "没装 Antigravity 命令行版 agy"
@@ -108,6 +108,9 @@ def _command() -> list[str]:
         if os.name == "nt":
             return [s[1:-1] if s.startswith(('"', "'")) else s for s in shlex.split(override, posix=False)]
         return shlex.split(override)
+    custom = tool_prefs.exe("antigravity")   # 工具接入页里指定的程序位置
+    if custom:
+        return [custom]
     local = os.environ.get("LOCALAPPDATA")
     if local:
         exe = Path(local) / "agy" / "bin" / "agy.exe"
@@ -317,9 +320,11 @@ class AntigravityAdapter(_RpcAdapter):
         self._lock = threading.RLock()
         self._models_lock = threading.Lock()
         self._turns = {}
+        self._cmd = None
         self._model_file = self.state / "agy-models.json"
         self._pending_file = self.state / "agy-pending-clean.json"
         self._available_until = 0
+        self._available_cmd = None
         self.commands_version = 0
         self._commands = []
         self._session_commands = {}
@@ -341,8 +346,9 @@ class AntigravityAdapter(_RpcAdapter):
 
     def available(self):
         with self._lock:
-            if time.monotonic() >= self._available_until:
-                cmd = _command()
+            cmd = _command()
+            if time.monotonic() >= self._available_until or cmd != self._available_cmd:
+                self._available_cmd = cmd   # 工具接入页里改了程序位置就马上重查，不等缓存过期
                 self._available = (False, _MISSING)
                 if cmd:
                     try:
@@ -374,15 +380,19 @@ class AntigravityAdapter(_RpcAdapter):
 
     def _connect(self):
         with self._lock:
-            if self._rpc and self._rpc.alive():
-                return self._rpc
             cmd = _command()
+            if self._rpc and self._rpc.alive():
+                if cmd == self._cmd or self._turns:
+                    return self._rpc
+                self._rpc.close()   # 工具接入页里改了程序位置：空下来时换成新的那份
+                self._rpc = None
             if not cmd:
                 raise RuntimeError(_MISSING)
             self._clean_probes(cmd)
             rpc, self._resume = self._start_acp(cmd)
             self._session_commands.clear()
             self._rpc = rpc
+            self._cmd = cmd
             return rpc
 
     def _cached_models(self):

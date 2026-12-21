@@ -26,7 +26,7 @@ from functools import wraps
 from pathlib import Path
 
 from ..xagent import CanonicalSession, PLACEHOLDER
-from . import checkpoints, handoff, vcs
+from . import checkpoints, handoff, tool_prefs, vcs
 from .acp import AntigravityAdapter, _write_json, resolve_agy_model
 from .providers import ClaudeAdapter, CodexAdapter, normalize_mode, tier_rank
 from .tool_api import ToolServer
@@ -300,6 +300,7 @@ class Desk:
     def __init__(self, state: Path, adapters: dict | None = None, *, clock=time.monotonic,
                  wall_clock=time.time, settle_hook=None):
         self.state = Path(state)
+        tool_prefs.bind(self.state)   # 工具接入页上的设置：停用、程序位置、默认模型和思考等级
         self.attach_dir = self.state / "desk-attachments"
         self.store = Store(Path(state) / "desk.sqlite")
         self.store.recover_interrupted()
@@ -439,19 +440,43 @@ class Desk:
     def children(self, parent_id: str) -> list[dict]:
         return self.store.children(parent_id)
 
+    def _available(self, provider):
+        """这家现在能不能用：先看是不是在同桥里停用了，再问它自己装好、登录没有。"""
+        if not tool_prefs.enabled(provider):
+            return False, f"{handoff.NAMES.get(provider, provider)} 已在同桥里停用（设置 → 工具接入里可以重新打开）"
+        return self.adapters[provider].available()
+
+    def _tool_default(self, provider, model, effort):
+        """没指定模型或思考等级时，用工具接入页给这家设的默认；那个模型或等级已经没有了就不用。"""
+        pref = tool_prefs.get(provider)
+        if not model and pref["model"]:
+            try:
+                ids = {m.get("id") for m in self.adapters[provider].models()}
+            except Exception:
+                ids = set()
+            if pref["model"] in ids:
+                model = pref["model"]
+        if effort is None and pref["effort"]:
+            levels = self._model_efforts(provider, model)
+            if levels and pref["effort"] in levels:
+                effort = pref["effort"]
+        return model, effort
+
     def providers(self) -> list[dict]:
         out = []
         for name, ad in self.adapters.items():
-            ok, why = ad.available()
+            ok, why = self._available(name)
             models = []
             if ok:
                 try:
                     models = ad.models()
                 except Exception as e:
                     why = f"取模型清单失败：{e}"
+            pref = tool_prefs.get(name)
             out.append({"id": name, "label": handoff.NAMES[name], "available": ok, "why": why,
                         "models": models, "modes": [{"id": m, "label": l} for m, l in ad.MODES],
-                        "steer": getattr(ad, "can_steer", True)})
+                        "steer": getattr(ad, "can_steer", True), "enabled": pref["enabled"],
+                        "defaults": {"model": pref["model"], "effort": pref["effort"]}})
         return out
 
     def threads(self) -> list[dict]:
@@ -565,7 +590,7 @@ class Desk:
             return
         # 取清单不能占着调度锁。工具暂时不可用时保留原值，等下次读取或开跑。
         try:
-            rows = ad._cached_models() or (ad.models() if ad.available()[0] else [])
+            rows = ad._cached_models() or (ad.models() if self._available("antigravity")[0] else [])
         except (RuntimeError, OSError, ValueError):
             return
         if not rows:
@@ -700,7 +725,7 @@ class Desk:
             if (not isinstance(pair, (list, tuple)) or len(pair) != 2
                     or not all(isinstance(v, str) for v in pair) or pair[0] not in self.adapters):
                 raise ValueError("工具或模型无效")
-            ok, why = self.adapters[pair[0]].available()
+            ok, why = self._available(pair[0])
             if not ok:
                 raise ValueError(why)
         cwd = str(Path(cwd).absolute())
@@ -795,9 +820,11 @@ class Desk:
         if target not in self.adapters:
             raise ValueError("未知的工具")
         ad = self.adapters[target]
-        ok, why = ad.available()
+        ok, why = self._available(target)
         if not ok:
             raise ValueError(why)
+        # 旁问换到别家时，没指定的模型和思考等级用那家在工具接入页设的默认；同一家就沿用主对话
+        other = self._tool_default(target, model or "", effort) if target != parent["provider"] else None
         with self.cond:
             self._check_open()
             parent = self._active_thread(parent_tid)
@@ -806,6 +833,8 @@ class Desk:
             mode = self._ceiling(parent, target)
             if model is None:
                 model = parent["model"] if target == parent["provider"] else ""
+            if other and target != parent["provider"]:
+                model, effort = other
             # 在启动前截取主对话，避免工作线程稍后读到新消息或新的分隔线。
             history, tools = self._history(parent_tid, target, None, None)
             if history:
@@ -1141,7 +1170,7 @@ class Desk:
             if target["id"] == tid:
                 raise ValueError("不能给自己发")
             provider = target["provider"]
-        ok, why = self.adapters[provider].available() if provider in self.adapters else (False, "对方用的工具不可用")
+        ok, why = self._available(provider) if provider in self.adapters else (False, "对方用的工具不可用")
         if not ok:
             raise ValueError(f"对方用的 {handoff.NAMES.get(provider, provider)} 现在用不了：{why}")
         with self.cond:
@@ -1222,9 +1251,10 @@ class Desk:
             raise ValueError("模型名不对")
         if effort is not None and (not isinstance(effort, str) or len(effort) > 64 or any(ord(c) < 32 for c in effort)):
             raise ValueError("思考等级不对")
-        ok, why = self.adapters[provider].available()
+        ok, why = self._available(provider)
         if not ok:
             raise ValueError(why)
+        model, effort = self._tool_default(provider, model, effort)
         levels = self._model_efforts(provider, model)
         if effort and levels is not None and effort not in levels:
             name = handoff.NAMES.get(provider, provider) + (" " + model if model else " 的默认模型")
@@ -1335,6 +1365,7 @@ class Desk:
         try:
             servers = config.sessions_mcp_servers(provider, issues=issues)
             hidden = config.hidden_skills(provider)
+            off = [] if provider == "antigravity" else config.hidden_servers(provider)
             templates = config.list_servers() if servers else {}
         except (ValueError, OSError):
             sink.item("mcp-config", "notice", "无法读取工具设置，已跳过额外服务和技能设置")
@@ -1360,6 +1391,8 @@ class Desk:
             sink.secrets = tuple(sorted(filter(None, secrets), key=len, reverse=True))
         if hidden:
             mcp["hidden_skills"] = hidden
+        if off:
+            mcp["hidden_servers"] = off   # 这家自己配置里的 MCP 服务，在同桥的会话里不用
         return mcp
 
     @_writing
@@ -1370,7 +1403,7 @@ class Desk:
         self._active_thread(tid)
         if provider not in self.adapters:
             raise ValueError("未知的工具")
-        ok, why = self.adapters[provider].available()
+        ok, why = self._available(provider)
         if not ok:
             raise ValueError(why)
         text = (text or "").strip()
@@ -1529,7 +1562,7 @@ class Desk:
                 return None
         try:
             provider = t["provider"] if _follows_thread(head["data"]) else head["provider"]
-            ok, why = self.adapters[provider].available()
+            ok, why = self._available(provider)
             if ok and provider == "antigravity" and head["model"]:
                 self._upgrade_agy(tid)
             with self.cond:
