@@ -1501,11 +1501,18 @@ function renderTools(box, data){
           reload("server_remove", {name}, button);
       }}, "删除")));
   }
-  box.append(h("h3", {}, "在你的工具里发现的"), hint("加入后可供其他工具使用。原配置保持不变，写死的参数和秘密值要重新填。"));
+  box.append(h("h3", {}, "在你的工具里发现的"), hint("「加入」后可供其他工具使用，原配置保持不变，写死的参数和秘密值要重新填。"
+    + "「在同桥里不用」只在同桥的对话里关掉它，那个工具自己照常能用（Antigravity 做不到按对话关，要在它自己的配置里删）。"));
   if (!data.discovered.length) box.append(hint("没有发现可加入的服务。"));
+  const off = data.hidden_servers || {};
   for (const row of data.discovered){
     const sources = row.sources.map(s => NAMES[s.provider] + (s.project ? " · " + s.project : ""));
+    const owners = [...new Set(row.sources.map(s => s.provider))].filter(p => p in off);
     box.append(prefLine(h("div", {}, row.name, hint(sources.join("、"))),
+      ...owners.map(provider => h("label", {"data-off": provider + ":" + row.name},
+        h("input", {type:"checkbox", checked:(off[provider] || []).includes(row.name), onchange:e =>
+          reload("server_hidden", {provider, name:row.name, hidden:e.target.checked}, e.target)}),
+        "在同桥的 " + NAMES[provider] + " 里不用")),
       h("button", {onclick:() => serverDialog(row.name, row.config)}, "加入")));
   }
   box.append(h("h3", {}, "技能"), hint("按工具设置。这里只列出用户目录里的技能。"));

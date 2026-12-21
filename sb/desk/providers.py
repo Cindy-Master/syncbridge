@@ -631,6 +631,9 @@ class ClaudeAdapter:
             extra["allowed_tools"] = ["mcp__syncbridge__" + name for name in _PASSIVE_TOOLS]
             if mcp.get("hidden_skills"):
                 extra["settings"] = json.dumps({"skillOverrides": dict.fromkeys(mcp["hidden_skills"], "off")})
+            if mcp.get("hidden_servers"):
+                # 「mcp__服务名」会禁掉这个服务的全部工具；2026-12-20 实测：禁了之后 ToolSearch 也搜不到它
+                extra["disallowed_tools"] = ["mcp__" + name for name in mcp["hidden_servers"]]
         if attachments:
             extra["add_dirs"] = sorted({str(Path(a["path"]).parent) for a in attachments})
         tier = normalize_mode(self.name, mode)
@@ -1051,6 +1054,9 @@ def _codex_config(mcp):
         config["mcp_servers." + name] = entry
     if mcp and mcp.get("hidden_skills"):
         config["skills"] = {"config": [{"name": name, "enabled": False} for name in mcp["hidden_skills"]]}
+    for name in (mcp or {}).get("hidden_servers", []):
+        # 只关这一个会话里的；2026-12-20 实测：关掉 node_repl 后 Codex 自己说看不到它的工具了
+        config["mcp_servers." + name + ".enabled"] = False
     return config
 
 

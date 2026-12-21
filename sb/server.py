@@ -147,6 +147,7 @@ _SETTINGS = {
     "server_remove": {"name": str},
     "server_enabled": {"name": str, "enabled": bool},
     "skill_hidden": {"provider": str, "name": str, "hidden": bool},
+    "server_hidden": {"provider": str, "name": str, "hidden": bool},
     "scripts": {"thread": str},
     "script_run": {"thread": str, "name": str},
     "script_confirm": {"thread": str, "fingerprint": str},
@@ -338,10 +339,11 @@ class _DeskSettings:
             if action == "tools":
                 issues = []
                 return dict(servers=tools.list_servers(), discovered=tools.discover_servers(issues=issues),
-                            skills=tools.list_skills(issues=issues), issues=issues)
+                            skills=tools.list_skills(issues=issues), issues=issues,
+                            hidden_servers={p: tools.hidden_servers(p) for p in ("claude", "codex")})
             change = {"server_add": tools.add_server, "server_update": tools.update_server,
                       "server_remove": tools.remove_server, "server_enabled": tools.set_enabled,
-                      "skill_hidden": tools.set_skill_hidden}
+                      "skill_hidden": tools.set_skill_hidden, "server_hidden": tools.set_server_hidden}
             change[action](**b)
             return {"ok": True}
 

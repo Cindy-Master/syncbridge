@@ -1335,6 +1335,7 @@ class Desk:
         try:
             servers = config.sessions_mcp_servers(provider, issues=issues)
             hidden = config.hidden_skills(provider)
+            off = [] if provider == "antigravity" else config.hidden_servers(provider)
             templates = config.list_servers() if servers else {}
         except (ValueError, OSError):
             sink.item("mcp-config", "notice", "无法读取工具设置，已跳过额外服务和技能设置")
@@ -1360,6 +1361,8 @@ class Desk:
             sink.secrets = tuple(sorted(filter(None, secrets), key=len, reverse=True))
         if hidden:
             mcp["hidden_skills"] = hidden
+        if off:
+            mcp["hidden_servers"] = off   # 这家自己配置里的 MCP 服务，在同桥的会话里不用
         return mcp
 
     @_writing

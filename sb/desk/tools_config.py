@@ -196,6 +196,7 @@ class ToolsConfig:
             doc = _mapping(json.loads(raw.decode("utf-8-sig")))
             servers = _mapping(doc.get("mcpServers", {}))
             hidden = _mapping(doc.get("hiddenSkills", {}))
+            off = _mapping(doc.get("hiddenServers", {}))
             for name, server in servers.items():
                 _name(name)
                 servers[name] = _normalize(server, stored=True)
@@ -205,7 +206,13 @@ class ToolsConfig:
                     raise ValueError
                 for name in names:
                     _label(name)
-            return {"mcpServers": servers, "hiddenSkills": hidden}
+            for provider, names in off.items():
+                _provider(provider)
+                if not isinstance(names, list):
+                    raise ValueError
+                for name in names:
+                    _name(name)
+            return {"mcpServers": servers, "hiddenSkills": hidden, "hiddenServers": off}
         except (ValueError, RecursionError):
             raise ValueError("tools.json 格式错误或包含明文，请检查文件") from None
 
@@ -373,6 +380,29 @@ class ToolsConfig:
             else:
                 names.discard(name)
             doc["hiddenSkills"][provider] = sorted(names)
+            _replace(self.path, _encode(doc))
+
+    def hidden_servers(self, provider: str) -> list[str]:
+        """各家自己配置里的 MCP 服务，在同桥的会话里不用的那些（工具本身照常能用）。"""
+        _provider(provider)
+        with _LOCK:
+            return self._load()["hiddenServers"].get(provider, [])
+
+    def set_server_hidden(self, provider: str, name: str, hidden: bool):
+        _provider(provider)
+        _name(name)
+        if not isinstance(hidden, bool):
+            raise ValueError("hidden 应为布尔值")
+        if provider == "antigravity":
+            raise ValueError("Antigravity 不能按会话关掉 MCP 服务，要在它自己的 mcp_config.json 里删")
+        with _LOCK:
+            doc = self._load()
+            names = set(doc["hiddenServers"].get(provider, []))
+            if hidden:
+                names.add(name)
+            else:
+                names.discard(name)
+            doc["hiddenServers"][provider] = sorted(names)
             _replace(self.path, _encode(doc))
 
     def discover_servers(self, *, issues=None) -> list[dict]:
