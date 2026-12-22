@@ -681,6 +681,10 @@ class ClaudeAdapter:
                                   cli_path=tool_prefs.exe("claude") or None,   # 工具接入页里指定了程序位置就用它
                                   permission_mode=_CLAUDE_MODES.get(tier, "default"), can_use_tool=can_use_tool,
                                   include_partial_messages=True, setting_sources=["user", "project", "local"],
+                                  # 不指定的话 SDK 给的是通用的「Claude agent」提示词，少了 Claude Code 自己的协作规则、
+                                  # 持久记忆怎么读写、压缩后怎么接着干这几段（2026-12-21 实测少约 3300 token）。
+                                  # 用户在同桥里用的就该是完整的 Claude Code。
+                                  system_prompt={"type": "preset", "preset": "claude_code"},
                                   # 中途插话时，一轮会有不止一个「结束」：等所有发出的消息都答完、Claude 空下来才算这一轮结束
                                   wait_for_background_agents=True, **extra)
         session = native_id or ""
