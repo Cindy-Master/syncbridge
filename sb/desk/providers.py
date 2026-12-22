@@ -1231,6 +1231,8 @@ class ClaudeAdapter:
                     return                          # 停下了，Claude Code 没再给结果就空闲了
                 elif seen_result and calm and quiet >= 5:
                     return                          # 结果早出过了，剩下那条消息 Claude Code 自己丢掉了
+                elif calm and state == "idle" and quiet >= 15:
+                    return                          # 发进去的消息被它丢了（比如被钩子拦下），也没给结果：不能一直等
                 if asking and quiet >= _STALL and state != "requires_action":
                     raise RuntimeError(f"Claude 十分钟没有任何回应，这一轮先停下。请重发，或者换个模型再试。")
                 continue
