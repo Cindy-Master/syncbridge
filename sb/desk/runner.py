@@ -1551,7 +1551,8 @@ class Desk:
             if tid in self.running:
                 return False
             try:
-                self._start(tid, t, "后台的活有了结果，Claude 接着处理。", [], provider, t["model"], t["mode"],
+                self._start(tid, t, f"后台的活有了结果，{handoff.NAMES.get(provider, provider)} 接着处理。", [], provider,
+                            t["model"], t["mode"],
                             data={"wake": True})
             except Exception:
                 return None
