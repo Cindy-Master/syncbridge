@@ -232,6 +232,32 @@ def _suggest_trace(sink, enabled, resume):
     return trace
 
 
+def _unanswered(client) -> int:
+    """SDK 自己记的「发进去、还没有被答完」的消息数。拿不到就当 0。"""
+    try:
+        return int(getattr(getattr(client, "_query", None), "unanswered_prompts", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _until_idle(client, stopped, done=lambda: None):
+    """把这一轮读到 Claude 真正空下来为止。
+
+    用了 wait_for_background_agents：主问题答完后，SDK 还会等后台子代理。这时再插进一条消息，
+    SDK 会让这一次读取马上结束，把那条的回答留给「下一次读取」（见 SDK 的 _receive_until_idle）。
+    不接着读、当成这一轮结束的话，输入一关，Claude Code 刚开始处理那条消息就被 SDK 在 5 秒后强行停掉，
+    连同还在跑的子代理一起丢（2026-12-21 两个互相发消息的对话一晚上撞了 7 次）。
+    done 在确定不再读的那一刻调用，之后的插话不再往里送。"""
+    for _ in range(200):
+        seen = False
+        async for message in client.receive_response():
+            seen = True
+            yield message
+        if not seen or stopped() or not _unanswered(client):
+            break
+    done()
+
+
 def quiet_sdk():
     """Claude Agent SDK 启动 Claude Code 时没有声明「不要开窗口」。同桥的后台没有控制台，
     系统就给每个 Claude 进程新开一个控制台，用户每发一次消息就弹一个黑框（默认终端是 Windows 终端时是一个新的终端窗口）。
@@ -541,10 +567,14 @@ class ClaudeAdapter:
         files = [a for a in atts if a.get("kind") != "image"]
         if files:
             text += "\n\n用户附上了这些文件（需要时直接读取）：\n" + "\n".join(f"- {a['name']}：{a['path']}" for a in files)
+        async def send():
+            # 和收尾在同一个循环里排着队：这一轮已经确定不再读了，就不往里送，让它照常排队
+            if self._live.get(thread_id) is not live:
+                raise RuntimeError("这一轮已经在收尾")
+            await client.query(_with_images(text, [a for a in atts if a.get("kind") == "image"], priority="next", human=human))
+
         try:
-            asyncio.run_coroutine_threadsafe(
-                client.query(_with_images(text, [a for a in atts if a.get("kind") == "image"], priority="next", human=human)),
-                loop).result(timeout=15)
+            asyncio.run_coroutine_threadsafe(send(), loop).result(timeout=15)
             return True
         except Exception:
             return False
@@ -726,7 +756,11 @@ class ClaudeAdapter:
             await client.query(_with_images(prompt, images, human=human))
             currents = {}
             snapshot, snapshot_id, snapshot_model = {}, None, None
-            async for msg in client.receive_response():
+            def stopped():
+                cancelled = getattr(sink, "cancelled", None)
+                return isinstance(cancelled, threading.Event) and cancelled.is_set()
+
+            async for msg in _until_idle(client, stopped, lambda: self._live.pop(thread_id, None)):
                 parent = getattr(msg, "parent_tool_use_id", None)
                 target = agent_sink(parent)
                 current = currents.get(parent, "")
