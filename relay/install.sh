@@ -5,6 +5,7 @@
 #   sudo bash install.sh                 # 端口 22067，口令随机生成
 #   sudo PORT=443 bash install.sh        # 换端口
 #   sudo TOKEN=自己定的口令 bash install.sh
+#   sudo bash install.sh mobile          # 只装（或更新）手机中转，别的不动
 #   sudo bash install.sh uninstall       # 卸载
 #
 # 装的是 Syncthing 官方的中转程序 strelaysrv（开源）。它只负责把两台电脑的
@@ -25,10 +26,82 @@ CLOUD_UNIT="/etc/systemd/system/${CLOUD}.service"
 
 if [ "$(id -u)" -ne 0 ]; then echo "请用 root 运行：sudo bash $0" >&2; exit 1; fi
 
+# 手机中转：手机上的同桥经它连到电脑。它只转交密文（手机和电脑之间另有端到端加密），只听本机，
+# 要你自己用 nginx 之类把一个 https 地址转给它。口令由上面中转的口令派生，电脑端按同一算法算，不用另外填。
+MOBILE=syncbridge-mobile
+MOBILE_UNIT="/etc/systemd/system/${MOBILE}.service"
+MOBILE_BIN="/usr/local/lib/syncbridge/mobile_relay.py"
+MOBILE_ENV="${DIR}/mobile.env"
+MOBILE_PORT="${MOBILE_PORT:-8843}"
+
+install_mobile() {
+  local src
+  src="$(dirname "$(readlink -f "$0")")/mobile_relay.py"
+  [ -f "${src}" ] || { echo "没找到 ${src}：把仓库里的 relay/mobile_relay.py 和本脚本放在同一个目录再运行" >&2; return 1; }
+  [ -f "${DIR}/token" ] || { echo "还没装中转，先运行：sudo bash $0" >&2; return 1; }
+  command -v python3 >/dev/null || { echo "需要 python3" >&2; return 1; }
+  [[ "${MOBILE_PORT}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "手机中转端口无效" >&2; return 1; }
+  install -D -m 0644 "${src}" "${MOBILE_BIN}"
+  ( umask 077
+    printf 'SB_MOBILE_HOST_TOKEN=%s\nSB_MOBILE_PORT=%s\n' \
+      "$(printf 'sb-mobile-host:%s' "$(cat "${DIR}/token")" | sha256sum | cut -d' ' -f1)" "${MOBILE_PORT}" > "${MOBILE_ENV}" )
+  chown root:root "${MOBILE_ENV}"; chmod 0600 "${MOBILE_ENV}"
+  cat > "${MOBILE_UNIT}" <<EOF
+[Unit]
+Description=SyncBridge mobile relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=${NAME}
+Group=${NAME}
+EnvironmentFile=${MOBILE_ENV}
+ExecStart=$(command -v python3) ${MOBILE_BIN}
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable "${MOBILE}" >/dev/null 2>&1
+  systemctl restart "${MOBILE}"
+  sleep 2
+  if ! systemctl is-active --quiet "${MOBILE}"; then
+    echo "手机中转没有起来，日志如下：" >&2; journalctl -u "${MOBILE}" -n 30 --no-pager >&2; return 1
+  fi
+  echo
+  echo "================ 手机中转已就绪 ================"
+  echo "它只听本机 127.0.0.1:${MOBILE_PORT}。手机只认 https，所以还要在这台服务器的 nginx（要有域名和证书）里加一段："
+  cat <<EOF
+
+    location /sbm/ {
+        proxy_pass http://127.0.0.1:${MOBILE_PORT}/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 75s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        client_max_body_size 3m;
+        access_log off;
+    }
+
+EOF
+  echo "然后 nginx -t && systemctl reload nginx。电脑上的同桥里，「设置 → 手机」的中转地址填 https://你的域名/sbm"
+}
+
+if [ "${1:-}" = "mobile" ]; then install_mobile; exit; fi
+
 if [ "${1:-}" = "uninstall" ]; then
   systemctl disable --now "${NAME}" 2>/dev/null || true
   systemctl disable --now "${CLOUD}" 2>/dev/null || true
-  rm -f "${UNIT}" "${BIN}" "${CLOUD_UNIT}" "${ENGINE}" "${CLI}"
+  systemctl disable --now "${MOBILE}" 2>/dev/null || true
+  rm -f "${UNIT}" "${BIN}" "${CLOUD_UNIT}" "${ENGINE}" "${CLI}" "${MOBILE_UNIT}" "${MOBILE_BIN}" "${MOBILE_ENV}"
   systemctl daemon-reload
   echo "已卸载。保留中转密钥 ${DIR} 和云端密钥、加密文件 ${HOME_DIR}。"
   exit 0
@@ -315,3 +388,6 @@ echo "请在云服务器安全组和防火墙放行 22000/tcp（云端）和 ${P
 echo "两台电脑分别在「云端存储」复制登记命令，在服务器上执行。"
 echo "两台都填这台服务器的公网 IP 或域名、上面的云端设备编号和同一个云端密码。密码只在电脑上填。"
 echo "查看登记和进度：sudo syncbridge-cloud list"
+
+# 手机中转是可选的：脚本旁边有 mobile_relay.py 就一起装上
+if [ -f "$(dirname "$(readlink -f "$0")")/mobile_relay.py" ]; then install_mobile || echo "手机中转没装成，其余不受影响。" >&2; fi
