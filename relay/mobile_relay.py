@@ -92,9 +92,12 @@ class Relay:
         return 204
 
     def allowed(self, name, dev, token):
+        """None：这台电脑还没来登记（没开机，或中转刚重启），手机该等着而不是当成被解绑。"""
         with self.cond:
             room = self.rooms.get(name)
-            digests = room.devices.get(dev, []) if room else []
+            if room is None:
+                return None
+            digests = room.devices.get(dev, [])
         got = hashlib.sha256(token).hexdigest()
         return any([hmac.compare_digest(got, d) for d in digests])
 
@@ -146,6 +149,12 @@ def handler(relay):
         def log_message(self, *args):       # 不记访问日志
             pass
 
+        def handle(self):                   # 对方直接断开连接是常事，不用打印成错误
+            try:
+                super().handle()
+            except (ConnectionError, TimeoutError):
+                pass
+
         def reply(self, code, body=b"", **headers):
             self.send_response(code)
             self.send_header("Content-Length", str(len(body)))
@@ -186,14 +195,19 @@ def handler(relay):
             token = self.headers.get("Authorization", "").removeprefix("Bearer ").encode()
             host = url.path.startswith("/host/")
             dev = query.get("d", [""])[0] if host else self.headers.get("X-Dev", "")
-            ok = bool(ID.fullmatch(room)) and (
-                hmac.compare_digest(token, relay.token) if host else relay.allowed(room, dev, token))
+            ok = False
+            if ID.fullmatch(room):
+                ok = hmac.compare_digest(token, relay.token) if host else relay.allowed(room, dev, token)
+            if ok is None:
+                ok, refuse = False, 409
+            else:
+                refuse = 403
             if not ok:                       # 口令不对：内容读掉就扔，不留在内存里；不读完就断开，对方会收不到回应
                 left = int(length)
                 while left > 0 and (piece := self.rfile.read(min(left, 65536))):
                     left -= len(piece)
                 self.close_connection = True
-                return self.reply(403)
+                return self.reply(refuse)
             raw = self.rfile.read(int(length))
             if url.path == "/host/register":
                 try:

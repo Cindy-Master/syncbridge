@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 一座桥：两个桥墩、一道拱、一条桥面。自己画的。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M30,66 L78,66" android:strokeColor="#e8e8ec" android:strokeWidth="5" android:strokeLineCap="round" />
+    <path android:pathData="M32,66 C32,44 76,44 76,66" android:strokeColor="#3b82f6" android:strokeWidth="5" android:strokeLineCap="round" />
+    <path android:pathData="M40,54 L40,66 M54,49 L54,66 M68,54 L68,66" android:strokeColor="#3b82f6" android:strokeWidth="3" android:strokeLineCap="round" />
+    <path android:pathData="M34,66 L34,74 M74,66 L74,74" android:strokeColor="#e8e8ec" android:strokeWidth="5" android:strokeLineCap="round" />
+</vector>
