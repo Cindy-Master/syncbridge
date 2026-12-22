@@ -1917,7 +1917,14 @@ class Desk:
             stopped = sink.cancelled.is_set() or bool(self.running.get(tid, {}).get("stopping"))
             if error and not (stopped and "interrupt" in str(error).lower()):
                 self._wake_event(tid)
-                it = self.store.add_item(tid, "error", (sink.mcp_error or sink.clean(str(error)))[:4000], None, provider, model)
+                cwd = (self.store.thread(tid) or {}).get("cwd") or ""
+                if cwd and not os.path.isdir(cwd):
+                    # 各家在不存在的目录里启动时报的错都不一样（例如 WinError 267「目录名称无效」），直接说清楚
+                    gone = (f"这个对话的项目目录不在了：{cwd}\n它可能被移走、改名或删除了（删除的话先看看回收站）。"
+                            "把它放回原处就能接着用；同桥不能给已有的对话换目录。")
+                else:
+                    gone = ""
+                it = self.store.add_item(tid, "error", gone or (sink.mcp_error or sink.clean(str(error)))[:4000], None, provider, model)
                 self._publish(tid, "item", it)
             state = "stopped" if stopped else ("error" if error else "done")
             turn.update(state=state, ended=time.time())
