@@ -1240,7 +1240,7 @@ async function openThread(id, refresh = false){
   const v = await api(`/api/desk/thread?id=${encodeURIComponent(id)}`);
   if (gen !== pollGen) return;
   cur = v.thread; items = new Map(v.items.map(i => [i.id, i])); seq = v.seq; running = v.running;
-  approvals = new Map(v.approvals.map(a => [a.id, a])); queue = v.queue || [];
+  approvals = new Map(v.approvals.map(a => [a.id, a])); queue = v.queue || []; background = v.background || [];
   markSeen();
   $("top").hidden = $("cwrap").hidden = !!page;
   showDraft();
@@ -3373,9 +3373,11 @@ function paintLater(id){
     for (const x of dirty){ const i = items.get(x), b = $("col").querySelector(`[data-id="${x}"] .bub`); if (i && b) b.replaceChildren(md(i.text)); }
     dirty.clear(); });
 }
+let background = [];   // 这个对话后台还在跑的活（没有一轮在跑时，停止按钮停的是它们）
 function updateStop(){
   const children = threads.find(t => t.id === cur?.id)?.children;
-  $("stop").hidden = !running && !children?.some(c => c.running && c.kind === "delegate");
+  $("stop").hidden = !running && !background.length && !children?.some(c => c.running && c.kind === "delegate");
+  $("stop").title = !running && background.length ? "停掉后台还在跑的：" + background.join("；") : "停下";
 }
 function updateRunning(){
   updateStop();
@@ -3390,6 +3392,7 @@ function updateRunning(){
   } else {
     const key = shortcut("background");
     $("hint").textContent = p && p.available === false ? p.why :
+      background.length ? `后台还有 ${background.length} 个活在跑，照常可以发消息；要停掉它们点红色的停止` :
       newDraft() && key ? keyLabel(key) + " 发送后再开新草稿" : "";
     $("send").title = "发送";
   }
@@ -3453,6 +3456,7 @@ async function poll(gen){
         const old = $("qbox"), nb = queueBox();
         if (old) old.replaceWith(nb || ""); else if (nb) $("col").insertBefore(nb, $("col").querySelector("[data-ask]"));
       }
+      else if (e.type === "background"){ background = d.tasks || []; updateRunning(); }
       else if (e.type === "approval"){ approvals.set(d.id, d); $("col").append(askNode(d)); loadThreads(); }
       else if (e.type === "approval_done"){ approvals.delete(d.id); $("col").querySelector(`[data-ask="${d.id}"]`)?.remove(); loadThreads(); }
       else if (e.type === "notice") $("col").insertBefore(h("div", {class: "note"}, d.text), $("col").querySelector("#live, [data-ask]"));

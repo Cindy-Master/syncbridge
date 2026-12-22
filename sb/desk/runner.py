@@ -644,7 +644,8 @@ class Desk:
         run = self.running.get(tid)
         return {"thread": t, "items": self.store.items(tid), "native": {k: v for k, v in pts.items() if v},
                 "running": {k: v for k, v in run.items() if k in ("provider", "model", "started")} if run else None,
-                "approvals": pending, "seq": self.seq, "queue": self.store.queue(tid)}
+                "approvals": pending, "seq": self.seq, "queue": self.store.queue(tid),
+                "background": [] if run else self.background(tid)}
 
     # ---------- 动作 ----------
     def _reserve_repo(self, tid, root):
@@ -685,6 +686,7 @@ class Desk:
                 raise ValueError("没能备份现在的文件，已取消退回")
             backup = {"root": root, "ref": ref, "now": now,
                       "paths": checkpoints.restore_paths(root, before, now)}
+        self._release(tid)      # 开着的进程还带着被退回的那几轮，不能再用
         with self.cond:
             token = self.store.rewind(tid, user, backup)
             self._reset_events(tid)
@@ -794,8 +796,41 @@ class Desk:
             raise ValueError("这个对话已归档，请先取消归档")
         return t
 
+    def _release(self, tid) -> bool:
+        """关掉各家为这个对话留着的进程，连同后台的活。回退、新会话、归档、用户要停后台时用。不要拿着 cond 调。"""
+        done = False
+        for ad in self.adapters.values():
+            release = getattr(ad, "release", None)
+            if callable(release):
+                try:
+                    done = bool(release(tid)) or done
+                except Exception:
+                    pass
+        return done
+
+    def background(self, tid) -> list:
+        """这个对话后台还在跑的活（没有一轮在跑时界面据此给「停掉后台」的入口）。"""
+        out = []
+        for ad in self.adapters.values():
+            check = getattr(ad, "background", None)
+            if callable(check):
+                try:
+                    out += [str(x) for x in check(tid) or []]
+                except Exception:
+                    pass
+        return out
+
+    def _last_turn_done(self, tid, wake_user) -> bool:
+        """工具自己接着干的这一轮之前，用户那一轮是不是正常做完的。"""
+        for i in reversed(self.store.items(tid)):
+            if i["kind"] == "user" and i["ordinal"] < wake_user["ordinal"] and not i["data"].get("steer") \
+                    and not i["data"].get("wake"):
+                return (i["data"].get("turn") or {}).get("state") == "done"
+        return True
+
     @_writing
     def clear_session(self, tid: str) -> dict:
+        self._release(tid)
         with self.cond:
             self._active_thread(tid)
             divider = self.store.clear_session(tid)
@@ -990,7 +1025,7 @@ class Desk:
             if action == "pin":
                 self._pin_top = max(now, self._pin_top + len(rows))
                 position = self._pin_top
-            before, after, hooks = [], [], []
+            before, after, hooks, released = [], [], [], []
             for t in rows:
                 state = self._sidebar_state(t)
                 if action == "archive":
@@ -998,6 +1033,7 @@ class Desk:
                         label = {"side": "旁聊", "delegate": "子任务"}.get(t["kind"], "这个对话")
                         raise ValueError(f"{label}还在进行中，先停下再归档")
                     state["archived"] = 1
+                    released.append(t["id"])
                 elif action == "unarchive":
                     state["archived"] = 0
                 elif action == "pin":
@@ -1034,6 +1070,8 @@ class Desk:
             if action in ("unpin", "settle", "snooze", "archive"):
                 token = uuid.uuid4().hex
                 self._undos[token] = (stamp + 5, before, after)
+        for gone in released:
+            self._release(gone)     # 归档了就没人看它了：留着的进程和后台的活一起关掉
         # 不持有调度锁调用 App。只使用数据库里的路径，专用工作区单独传给 ProjectScripts。
         if self.settle_hook:
             for t in hooks:
@@ -1539,19 +1577,24 @@ class Desk:
         self._publish(tid, "turn", {"state": "started", "provider": provider, "model": model})
         return user
 
-    def tool_resumed(self, tid, provider):
-        """工具在两轮之间自己又开始干活了（后台命令做完、到点叫醒）：开一轮把它的输出接住。
-        True：开了；False：这会儿正有一轮在跑，由那一轮来接；None：这个对话不会再有人接。"""
+    def tool_resumed(self, tid, provider, native=None):
+        """工具在两轮之间自己又开始干活了（后台的活有了进展、到点叫醒）：开一轮把它的输出接住。
+        True：开了；False：这会儿正有一轮在跑，由那一轮来接；None：这个对话不会再有人接。
+        native：那个进程开着的原会话编号。对话已经回退或换了新会话时对不上，不能再把旧会话的输出写进来。"""
         with self.cond:
-            if self.closing:
+            if self.closing or tid in self._rewinding:
                 return None
             t = self.store.thread(tid)
             if not t or t["archived"] or t["provider"] != provider:
                 return None
+            if native is not None:
+                pt = self.store.provider_thread(tid, provider)
+                if (pt or {}).get("native_id", "") != native:
+                    return None
             if tid in self.running:
                 return False
             try:
-                self._start(tid, t, f"后台的活有了结果，{handoff.NAMES.get(provider, provider)} 接着处理。", [], provider,
+                self._start(tid, t, f"后台的活有了新进展，{handoff.NAMES.get(provider, provider)} 接着处理。", [], provider,
                             t["model"], t["mode"],
                             data={"wake": True})
             except Exception:
@@ -1704,10 +1747,15 @@ class Desk:
                         self.store.queue_remove(q["id"])
                         self._queue_event(tid)
             t = self.store.thread(tid)
+            idle = tid not in self.running and not self.closing
             self._stop_one(tid, interrupts, clear=t and t["kind"] == "delegate")
         stopped = False
         for adapter, key in interrupts:
             stopped = adapter.interrupt(key) or stopped
+        if idle and not interrupts and self.background(tid):
+            stopped = self._release(tid)    # 没有一轮在跑：停的是后台还在跑的活（T3 Code 也是关进程清后台）
+            if stopped:
+                self._publish(tid, "background", {"tasks": []})
         return stopped
 
     def _stop_one(self, tid, interrupts, clear):
@@ -1845,6 +1893,7 @@ class Desk:
             if self.running[tid].get("stopping"):
                 sink.cancelled.set()
         error = None
+        unread = []     # 插进去了、工具却没读到就停下的话
         root = before = None
         ref = f"{tid}/{user['ordinal']}"
         try:
@@ -1932,6 +1981,7 @@ class Desk:
                                 history=hist, tools_used=tools, user_text=text, sink=sink,
                                 mcp=self._session_mcp(tid, provider, sink), attachments=atts or [], **options)
             error = r.get("error")
+            unread = [str(x) for x in r.get("unread") or []]
             if r.get("native_id") and r["native_id"] not in sink.secrets:
                 last = self.store.items(tid)[-1]["ordinal"]
                 if deferred:
@@ -1991,8 +2041,15 @@ class Desk:
             for target, q in replies:   # 回信：对方空着就叫起来，正在忙就插进它当前这一轮
                 if not self._drain(target):
                     self._nudge(target, q)
-            if state == "done":
-                self._drain(tid)   # 停下或出错时不接着发，排队的停住，等用户点「继续」
+            for missed in unread:
+                self._notice(tid, f"这句插话 {handoff.NAMES.get(provider, provider)} 还没读到就停下了，需要的话重发：{missed[:300]}",
+                             provider)
+            if state == "done" and (not user["data"].get("wake") or self._last_turn_done(tid, user)):
+                # 停下或出错时不接着发，排队的停住，等用户点「继续」。
+                # 工具自己接着干的那一轮结束时，要看上一轮是不是正常做完的：出过错停住的队列不能被它顺带发出去
+                self._drain(tid)
+            if tid not in self.running:
+                self._publish(tid, "background", {"tasks": self.background(tid)})
 
     # ---------- 导入已有对话 ----------
     @_writing
