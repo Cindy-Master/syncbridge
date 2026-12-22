@@ -210,6 +210,25 @@ class Store:
              source, parent_id, kind, group_id, project_root, effort))
         return self.thread(tid)
 
+    def fork_thread(self, source: dict, upto: int, title: str, tidy) -> dict:
+        """新开一个对话，带上原对话到 upto 为止的记录。序号照旧，「工具看到哪一条」才对得上；
+        记录编号是新的，两边互不影响。tidy 逐条整理成 (文字, 附带数据, 状态)。"""
+        with self.lock, self.db:
+            new = self._insert_thread(str(uuid.uuid4()), source["cwd"], title, source["provider"], source["model"],
+                                      source["mode"], "", None, "", source.get("group_id"),
+                                      source.get("project_root"), source.get("effort") or "")
+            rows = self.db.execute("SELECT * FROM timeline_items WHERE thread_id=? AND ordinal<=? ORDER BY ordinal",
+                                   (source["id"], upto)).fetchall()
+            for row in rows:
+                it = _item(row)
+                text, data, status = tidy(it)
+                self.db.execute("INSERT INTO items (id, thread_id, ordinal, kind, text, data, provider, model, status, created, updated) "
+                                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                (str(uuid.uuid4()), new["id"], it["ordinal"], it["kind"], text,
+                                 json.dumps(data, ensure_ascii=False), it["provider"], it["model"], status,
+                                 it["created"], it["updated"]))
+            return self.thread(new["id"])
+
     def create_batch(self, name, project_root, targets, mode):
         """所有工作区就绪后，分组和新对话一同提交。"""
         with self.lock, self.db:

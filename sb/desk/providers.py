@@ -854,6 +854,27 @@ class ClaudeAdapter:
                 if kept is not None and not kept.thread.is_alive() and not job.answer.done():
                     raise RuntimeError("Claude Code 进程意外结束了，这一轮没有结果，请重发") from None
 
+    def fork_native(self, native_id, cwd, answer, latest) -> str:
+        """把原会话抄成一个新会话，返回新会话的编号；找不准分叉点就返回空（由对话台改按历史交接）。
+        照 T3 Code（ClaudeAdapterV2.ts 的 forkSession）：用 SDK 的 fork_session，抄到指定的那条消息为止。
+        latest：原会话正好停在要分叉的地方，整个抄。否则在原会话记录里找这一轮最后那条回答，恰好找到一处才用。"""
+        from claude_agent_sdk import fork_session, get_session_messages
+
+        def attempt(directory):
+            upto = None
+            if not latest:
+                want = (answer or "").strip()
+                hits = [m.uuid for m in get_session_messages(native_id, directory=directory)
+                        if m.type == "assistant" and not m.parent_tool_use_id and _claude_said(m.message) == want]
+                if not want or len(hits) != 1:
+                    return ""
+                upto = hits[0]
+            return fork_session(native_id, directory=directory, up_to_message_id=upto).session_id
+        try:
+            return attempt(cwd)
+        except FileNotFoundError:
+            return attempt(None)        # 不在这个目录名下：到所有项目里找这个会话
+
     def release(self, thread_id) -> bool:
         """关掉这个对话开着的进程（连后台的活）。回退、新会话、归档、用户要停后台时用。"""
         with self._lock:
@@ -1941,6 +1962,20 @@ def _codex_terminals(rpc, thread):
     return None
 
 
+def _codex_said(turn) -> str:
+    """Codex 一轮里最后说的那句话。"""
+    said = [i.get("text") or "" for i in (turn.get("items") or []) if isinstance(i, dict) and i.get("type") == "agentMessage"]
+    return said[-1].strip() if said else ""
+
+
+def _claude_said(message) -> str:
+    """Claude 会话记录里一条消息的文字部分。"""
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content.strip()
+    return "".join(b.get("text") or "" for b in content or [] if isinstance(b, dict) and b.get("type") == "text").strip()
+
+
 def _codex_text(text) -> str:
     # 落单的代理字符发不出去；T3 Code 注明 Codex 遇到它会拒收 turn/start 而且不回话
     return str(text).encode("utf-8", "replace").decode("utf-8")
@@ -2365,6 +2400,22 @@ class CodexAdapter(_RpcAdapter):
             agents = [held.agents.get(child) or "子代理" for child in held.turns if child != held.native]
             commands = len(held.commands)
         return [f"子代理 {name}" for name in agents] + ([f"{commands} 个后台命令"] if commands else [])
+
+    def fork_native(self, native_id, cwd, answer, latest) -> str:
+        """照 T3 Code（CodexAdapterV2.ts 的 forkThread）：thread/fork，到指定的那一轮为止（lastTurnId，含这一轮）。
+        latest：原会话正好停在要分叉的地方，整个分叉。否则读原会话的各轮，找最后一句回答对得上的那一轮，恰好一处才用。"""
+        rpc = self.rpc()
+        params = {"threadId": native_id, "excludeTurns": True}
+        if not latest:
+            want = (answer or "").strip()
+            turns = ((rpc.call("thread/read", {"threadId": native_id, "includeTurns": True}, timeout=60) or {})
+                     .get("thread") or {}).get("turns") or []
+            hits = [turn.get("id") for turn in turns if _codex_said(turn) == want]
+            if not want or len(hits) != 1 or not hits[0]:
+                return ""
+            params["lastTurnId"] = hits[0]
+        forked = rpc.call("thread/fork", params, timeout=60) or {}
+        return (forked.get("thread") or {}).get("id") or ""
 
     def release(self, thread_id) -> bool:
         """没有一轮在跑时停掉这个对话后台的活：子代理逐个中断，后台终端逐个结束。回退、新会话、归档时也用。"""

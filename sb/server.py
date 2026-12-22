@@ -948,6 +948,11 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                             out.update(app.desk.rewind_undo(tid, b.get("undo", "")))
                     except (ValueError, KeyError, RuntimeError) as e:
                         raise UserError(str(e).strip("'")) from None
+                elif act == "desk/fork":
+                    try:
+                        out["thread"] = app.desk.fork(b.get("thread", ""), b.get("item", ""))
+                    except (ValueError, KeyError, RuntimeError) as e:
+                        raise UserError(str(e).strip("'")) from None
                 elif act == "desk/stop":
                     out["stopped"] = app.desk.stop(b.get("thread", ""))
                 elif act == "desk/decide":

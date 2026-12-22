@@ -283,6 +283,21 @@ class _Sink:
             self.suggest = None
 
 
+def _fork_tidy(item):
+    """分叉带过去的记录只当历史看：这些事是原对话做的，不能在新对话里再被续跑、退回文件或当成还在跑。"""
+    data, text, status = dict(item["data"]), item["text"], item["status"]
+    for key in ("cut", "resumed", "pending"):
+        data.pop(key, None)
+    if isinstance(data.get("turn"), dict):
+        data["turn"] = {k: v for k, v in data["turn"].items() if k != "checkpoint"}    # 文件快照是原对话的
+    if data.pop("child_id", None):       # 子任务、旁聊留在原对话里
+        data.pop("task_status", None)
+        text = "（原对话里的子任务）" + text
+    if status == "running":
+        status = "interrupted"
+    return text, data, status
+
+
 def _writing(method):
     """登记可能跨越驱动调用的请求，防止关库时还有请求在插话或排队。"""
     @wraps(method)
@@ -859,6 +874,52 @@ class Desk:
             if not native:
                 raise ValueError("还没有可压缩的会话，请先发消息")
             return self._start(tid, t, "/compact", [], provider, t["model"], t["mode"], data={"compact": True})
+
+    @_writing
+    def fork(self, tid: str, item: str) -> dict:
+        """从一条回答分叉出一个新对话（照 T3 Code 的「Fork from this response」）：新对话带着到这条回答所在
+        那一轮为止的内容，原对话不动。工具自己能分叉会话的（Claude Code、Codex）接上完整的上下文；
+        接不上的，等新对话发第一条消息时按历史交接。"""
+        with self.cond:
+            self._check_open()
+            src = self._active_thread(tid)
+            if src["kind"]:
+                raise ValueError("请在主对话里分叉")
+            point = self.store.item(item)
+            if (not point or point["thread_id"] != tid or point["kind"] != "assistant"
+                    or point["data"].get("subagent")):
+                raise ValueError("请选择这个对话里的一条回答")
+            items = self.store.items(tid)
+            at = next(n for n, i in enumerate(items) if i["id"] == item)
+            end = next((n for n in range(at + 1, len(items))
+                        if items[n]["kind"] == "user" and not items[n]["data"].get("steer")), len(items))
+            latest = end == len(items)
+            if latest and tid in self.running:
+                raise ValueError("这一轮还没做完，做完再分叉")
+            upto = items[end - 1]["ordinal"]
+            answer = next((i for i in reversed(items[:end]) if i["kind"] == "assistant"
+                           and not i["data"].get("subagent") and i["text"].strip()), None)
+            if not answer:
+                raise ValueError("这条回答是空的，换一条再分叉")
+            provider = src["provider"]
+            pt = self.store.provider_thread(tid, provider)
+        native, covered = "", 0
+        native_fork = getattr(self.adapters.get(provider), "fork_native", None)
+        if pt and pt.get("native_id") and callable(native_fork) and answer["provider"] == provider:
+            whole = latest and pt["covered"] >= answer["ordinal"]     # 原会话正好到这里：整个抄过去
+            try:
+                native = native_fork(native_id=pt["native_id"], cwd=src["cwd"], answer=answer["text"], latest=whole) or ""
+            except Exception as e:      # 接不上不算失败：新对话第一条消息时按历史交接
+                log.warning("没能分叉 %s 的原生会话：%s", provider, type(e).__name__)
+            covered = min(pt["covered"], upto) if whole else upto
+        with self.cond:
+            self._check_open()
+            new = self.store.fork_thread(src, upto, ((src["title"] or "").strip() + " 分叉").strip(), _fork_tidy)
+            if native:
+                self.store.set_provider_thread(new["id"], provider, native, covered, pt["model"], pt.get("effort") or "")
+            self.store.add_item(new["id"], "notice", "从「%s」分叉出来，带着到这条回答为止的内容" % (src["title"] or "（未命名）"),
+                                {"forked_from": {"thread": tid, "item": item}, "native": bool(native)}, provider)
+        return self.store.thread(new["id"])
 
     @_writing
     def start_side(self, parent_tid: str, question: str, provider=None, model=None, effort=None) -> dict:

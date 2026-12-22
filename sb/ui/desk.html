@@ -633,6 +633,7 @@ const ICON = {
   more: () => svg('<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>', "width:14px;height:14px"),
   edit: () => svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', "width:14px;height:14px"),
   box: () => svg('<rect x="3" y="4" width="18" height="4.5" rx="1.2"/><path d="M5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5M10 12.5h4"/>', "width:14px;height:14px"),
+  fork: () => svg('<circle cx="7" cy="5.5" r="2.2"/><circle cx="17" cy="5.5" r="2.2"/><circle cx="12" cy="18.5" r="2.2"/><path d="M7 7.7v1.6a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3V7.7M12 12.3v4"/>'),
   copy: () => svg('<rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/>', "width:14px;height:14px"),
 };
 const picon = p => (ICON[p] || ICON.claude)();
@@ -3081,6 +3082,19 @@ function editReview(r){
   dialog.showModal();
   note.focus();
 }
+// 从一条回答分叉：新对话带着到这条回答为止的内容，建好就打开它（照 T3 Code 的 Fork from this response）
+async function forkFrom(item, button){
+  const from = cur?.id;
+  if (!from || button.disabled) return;
+  button.disabled = true;
+  try {
+    const r = await api("/api/desk/fork", {thread: from, item});
+    await loadThreads();
+    if (cur?.id === from) await openThread(r.thread.id);      // 等的时候你已经去了别的对话，就不拉你走
+    else toast("分叉好了，在左边的列表里");
+  } catch (err){ toast(err.message); }
+  finally { button.disabled = false; }
+}
 async function jumpToReview(r){
   if (cur?.id !== r.thread){
     try { await openThread(r.thread); } catch { return toast("找不到原来的对话"); }
@@ -3144,6 +3158,8 @@ function node(i, showWho = true, side = false){
       h("pre", {}, out || "（没有输出）"));
   }
   if (i.kind === "error") return h("div", {class: "err", "data-id": i.id}, `${NAMES[i.provider] || ""} 出错：${i.text}`);
+  if (i.kind === "notice" && i.data?.forked_from) return h("div", {class: "note", "data-id": i.id}, i.text, " · ",
+    h("a", {href: "#", onclick: async e => { e.preventDefault(); try { await openThread(i.data.forked_from.thread); } catch { toast("原对话找不到了"); } }}, "回原对话"));
   return h("div", {class: "note", "data-id": i.id}, i.text);
 }
 // 工具想问你几个问题：和 Claude Code 对话框里一样，给能点选的选项，也可以自己写。
@@ -3355,7 +3371,9 @@ function renderAll(keepScroll){
       else if (i.steps && !findBar.hidden){ el.dataset.findOpen = ""; el.open = true; }
       out.push(el);
       if (i.kind === "assistant") seenAi = true;
-      if (!live && k === tk && (i.text || "").trim()) out.push(h("div", {class: "acts"}, h("button", {class: "ghost", title: "复制这段回复", "data-copy": i.id, onclick: () => copy(i.text)}, ICON.copy())));
+      if (!live && k === tk && (i.text || "").trim()) out.push(h("div", {class: "acts"},
+        h("button", {class: "ghost", title: "复制这段回复", "data-copy": i.id, onclick: () => copy(i.text)}, ICON.copy()),
+        cur.kind || i.steps ? null : h("button", {class: "ghost", title: "从这条回答分叉出一个新对话（原对话不动）", "data-fork": i.id, onclick: e => forkFrom(i.id, e.currentTarget)}, ICON.fork())));
     });
     if (!live && mode !== "zen"){ const fc = filesCard(t.items.flatMap(i => i.steps || [i]), t.user); if (fc) out.push(fc); }
     if (live) out.push(liveRow(t.user));
