@@ -381,6 +381,8 @@ def claude_quota(state=None):
     try:
         import asyncio
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ResultMessage
+        from .desk.providers import quiet_sdk
+        quiet_sdk()   # 查额度也是经 SDK 启动 Claude，一样别弹黑框
     except ImportError:
         return _failure("没装 Claude Agent SDK")
     cwd = (Path(state) if state else Env().state) / "claude-usage"

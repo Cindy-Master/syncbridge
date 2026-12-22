@@ -229,6 +229,25 @@ def _suggest_trace(sink, enabled, resume):
     return trace
 
 
+def quiet_sdk():
+    """Claude Agent SDK 启动 Claude Code 时没有声明「不要开窗口」。同桥的后台没有控制台，
+    系统就给每个 Claude 进程新开一个控制台，用户每发一次消息就弹一个黑框（默认终端是 Windows 终端时是一个新的终端窗口）。
+    这里让 SDK 的启动带上这个声明；调用方自己指定了的不动。只包一次。"""
+    if os.name != "nt":
+        return
+    import anyio
+    if getattr(anyio.open_process, "sb_quiet", False):
+        return
+    original = anyio.open_process
+
+    async def open_process(*args, **kwargs):
+        kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
+        return await original(*args, **kwargs)
+
+    open_process.sb_quiet = True
+    anyio.open_process = open_process
+
+
 def _claude_chrome(hidden=()):
     """Claude 自带的 Chrome 工具要加 --chrome 才有。只在用户给 Claude Code 装过 Chrome 扩展连接时加；
     Chrome 没开时工具会回「扩展没连上」，AI 再改用同桥的浏览器。"""
@@ -421,6 +440,7 @@ class ClaudeAdapter:
 
     async def _model_info(self):
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+        quiet_sdk()
         # 只取 initialize，不发 query，不加载工作区设置或挂接项目工具。
         with tempfile.TemporaryDirectory() as cwd:
             opts = ClaudeAgentOptions(cwd=cwd, setting_sources=[], cli_path=tool_prefs.exe("claude") or None,
@@ -579,6 +599,7 @@ class ClaudeAdapter:
 
     async def _run(self, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
                    mcp, attachments, compact, effort="", *, answer=None) -> dict:
+        quiet_sdk()
         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
                                       PermissionResultDeny, ResultMessage, StreamEvent, SystemMessage, TextBlock,
                                       ToolResultBlock, ToolUseBlock, UserMessage)
