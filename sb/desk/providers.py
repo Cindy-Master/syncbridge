@@ -229,6 +229,13 @@ def _suggest_trace(sink, enabled, resume):
     return trace
 
 
+def _claude_chrome(hidden=()):
+    """Claude 自带的 Chrome 工具要加 --chrome 才有。只在用户给 Claude Code 装过 Chrome 扩展连接时加；
+    Chrome 没开时工具会回「扩展没连上」，AI 再改用同桥的浏览器。"""
+    host = Path.home() / ".claude" / "chrome" / "chrome-native-host.bat"
+    return "claude-in-chrome" not in hidden and host.is_file()
+
+
 def _claude_transport(options, suggest, received, trace):
     # 0.2.198 的 parse_message 跳过未知帧。使用 SDK 自己的传输和权限设置，
     # 只截取原始建议，其余消息仍由 SDK 处理，包括所有权限请求。
@@ -634,6 +641,8 @@ class ClaudeAdapter:
             if mcp.get("hidden_servers"):
                 # 「mcp__服务名」会禁掉这个服务的全部工具；2026-12-20 实测：禁了之后 ToolSearch 也搜不到它
                 extra["disallowed_tools"] = ["mcp__" + name for name in mcp["hidden_servers"]]
+        if _claude_chrome((mcp or {}).get("hidden_servers") or ()):
+            extra["extra_args"] = {"chrome": None}
         if attachments:
             extra["add_dirs"] = sorted({str(Path(a["path"]).parent) for a in attachments})
         tier = normalize_mode(self.name, mode)

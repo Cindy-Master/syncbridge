@@ -7,11 +7,15 @@ const http = require('node:http');
 const path = require('node:path');
 
 const host = '127.0.0.1';
-const operations = new Set(['navigate', 'current_url', 'get_text', 'screenshot', 'type', 'click', 'press', 'wait_for']);
+const operations = new Set(['navigate', 'current_url', 'get_text', 'screenshot', 'type', 'click', 'press', 'wait_for',
+  'snapshot', 'scroll', 'back']);
 
 class EmptyScreenshotError extends Error {
   constructor() { super('浏览器截图失败，Electron 返回了空图像'); }
 }
+
+// 只装我们自己写死的说明，可以原样交给 AI。
+class BrowserProblem extends Error {}
 
 // 后台可能先于桌面启动。空文件先去掉继承权限，成功后才写入口令并原子发布。
 function publish(state, deskPort, endpoint) {
@@ -80,6 +84,8 @@ async function listen(run, logError) {
         logError?.('EMPTY_SCREENSHOT ' + error.message);
         return reply(422, { code: 'EMPTY_SCREENSHOT', error: error.message });
       }
+      if (error instanceof BrowserProblem && !controller.signal.aborted)
+        return reply(422, { code: 'PROBLEM', error: error.message });
       reply(controller.signal.aborted ? 504 : 422, {});
     } finally {
       clearTimeout(timer);
@@ -96,4 +102,4 @@ async function listen(run, logError) {
   };
 }
 
-module.exports = { listen, publish, EmptyScreenshotError };
+module.exports = { listen, publish, EmptyScreenshotError, BrowserProblem };
