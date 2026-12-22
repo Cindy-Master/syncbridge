@@ -909,6 +909,9 @@ class ClaudeAdapter:
         live = self._live.get(thread_id)
         if not live:
             return False
+        word = text.strip().split(None, 1)[0] if text.strip().startswith("/") else ""
+        if word and any(c.get("name", "").casefold() == word[1:].casefold() for c in self._commands):
+            return False    # 命令和技能插进一轮中间不会被当命令执行：留到这一轮做完再发（T3 Code 也是）
         loop, client = live
         atts = attachments or []
         files = [a for a in atts if a.get("kind") != "image"]
