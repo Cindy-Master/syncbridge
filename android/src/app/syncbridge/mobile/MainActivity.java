@@ -422,7 +422,8 @@ public class MainActivity extends Activity implements Hub.Watcher {
 
     // ---------- 锁 ----------
     private boolean wantsLock() {
-        return Store.flag(this, "lock", true) && getSystemService(KeyguardManager.class).isDeviceSecure();
+        // 测试版不锁：它的页面本来就能经 adb 调试，锁挡不住什么，反而让真机自动测试过不去
+        return !BuildFlags.DEBUG && Store.flag(this, "lock", true) && getSystemService(KeyguardManager.class).isDeviceSecure();
     }
 
     @Override
