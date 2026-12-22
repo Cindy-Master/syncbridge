@@ -1448,7 +1448,7 @@ const commands = {
   new:["新对话","Ctrl+Alt+N"], background:["发送后再开新草稿","Ctrl+Enter"], usage:["用量","Ctrl+U"],
   next:["下一个对话","Ctrl+Alt+ArrowDown"], previous:["上一个对话","Ctrl+Alt+ArrowUp"]
 };
-let prefs = {keys:{}, tools:"line", follow:"queue", sendKey:"enter", theme:"system"}, savingPrefs = false;
+let prefs = {keys:{}, tools:"line", follow:"steer", sendKey:"enter", theme:"system"}, savingPrefs = false;
 const lightSystem = matchMedia("(prefers-color-scheme: light)");
 function applyTheme(){
   document.documentElement.dataset.theme = prefs.theme === "system" ? (lightSystem.matches ? "light" : "dark") : prefs.theme;
@@ -1511,7 +1511,7 @@ function choice(box, key, id, title, names, current = prefs[key]){
   box.append(field(title, pick));
 }
 function renderChat(box){
-  choice(box, "follow", "follow", "跟进方式", {queue:"排队，等这轮结束再发", steer:"插话，接着这轮说"});
+  choice(box, "follow", "follow", "回答中再发消息", {steer:"插话：手上这一步做完就读到", queue:"排队：等整轮做完再发"});
   box.append(hint("不支持插话时会自动排队。回答中按 " + sendKeys()[1] + " 临时换另一种方式。"));
   choice(box, "sendKey", "send-key", "发送键", {enter:"回车发送，Shift+回车换行", ctrl:"Ctrl+回车发送，回车换行"});
   if (shortcut("background")) box.append(hint("新对话里按 " + keyLabel(shortcut("background")) + " 发送后再开新草稿。"));

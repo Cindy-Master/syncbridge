@@ -137,7 +137,8 @@ def _desk_send(desk, body):
 
 
 # 每个地址只接收声明过的字段。文件选择也只传状态列表中的编号。
-_CHAT_DEFAULTS = {"follow": "queue", "sendKey": "enter", "theme": "system"}
+# 工具还在跑时再发消息，默认插进这一轮：手上这一步做完就读到，和各家自己的命令行一样。
+_CHAT_DEFAULTS = {"follow": "steer", "sendKey": "enter", "theme": "system"}
 _SETTINGS = {
     "about": {}, "tools": {}, "preferences": {}, "connect": {}, "connect_login": {"tool": str},
     "connect_one": {"tool": str}, "connect_logout": {"tool": str}, "connect_config": {"tool": str},
