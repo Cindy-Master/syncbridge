@@ -232,7 +232,8 @@ class _Sink:
         return self._wait(req)["decision"] or "decline"
 
     def ask(self, req: dict) -> tuple[str, dict]:
-        """工具想问用户几个问题（req["questions"]）：界面上给提问框，返回（决定, {问题: 答案}）。"""
+        """工具想问用户几个问题（req["questions"]）：界面上给提问框，返回（决定, {问题: 答案}）。
+        工具拿计划来等批准（req["plan"]）：界面上给计划卡片，退回时用户写的修改意见在 {"feedback": …} 里。"""
         slot = self._wait(req)
         return slot["decision"] or "decline", slot.get("answers") or {}
 
@@ -1869,10 +1870,28 @@ class Desk:
                         or not all(isinstance(v, str) and v.strip() and len(v) <= 4000 for v in answers.values())):
                     raise ValueError("每个问题都要选一个答案或自己写一个")
                 slot["answers"] = {q: answers[q].strip() for q in asked}
+            elif isinstance(slot["req"].get("plan"), str) and slot["req"]["plan"] and decision == "decline" and answers:
+                # 计划批准框：退回去接着改时可以带一段修改意见，别的决定都不带东西
+                note = answers.get("feedback") if isinstance(answers, dict) and set(answers) == {"feedback"} else None
+                if not isinstance(note, str) or len(note) > 4000:
+                    raise ValueError("修改意见要是一段不超过 4000 字的文字")
+                slot["answers"] = {"feedback": note.strip()} if note.strip() else {}
             elif answers:
                 raise ValueError("这个确认不需要答案")
             slot["decision"] = decision
             slot["event"].set()
+
+    def plan_approved(self, tid: str, tier: str) -> bool:
+        """计划批准了，工具自己已经不在计划模式：这个对话记的权限档跟着改，免得进程空闲关掉后再打开又回到「先出计划」。
+        只改本来是「先出计划」的对话；不动长期权限档（那是页面的总设置，各管各的）。"""
+        with self.cond:
+            t = self.store.thread(tid)
+            if not t or t["mode"] != "plan" or tier not in ("ask", "edits"):
+                return False
+            tier = self._bounded(t, t["provider"], tier)     # 子对话的权限不能超过主对话
+            self.store.update_thread(tid, touch=False, mode=tier)
+            self._publish(tid, "mode", {"mode": tier})
+            return True
 
     # ---------- 一轮 ----------
     def _history(self, tid, provider, before, pt):

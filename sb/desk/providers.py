@@ -391,6 +391,15 @@ class _Reopen(Exception):
     """这一轮没法交给开着的那个进程（它刚好没了，或者换模型没换成）：换一个进程再来。"""
 
 
+def _kept_key(parts):
+    """一个进程的启动设置：[目录, 权限档, 思考等级, MCP, 建议开关, 程序位置, 浏览器]。两轮的一样才能共用进程。
+    模型不在里面：换模型在开着的进程上直接切（T3 Code 也是在线切），不用换进程。"""
+    return json.dumps(parts, sort_keys=True, default=str)
+
+
+_TIER_AT = 1    # 权限档在启动设置里的位置
+
+
 class _Job:
     """交给 Claude Code 进程的一轮。"""
 
@@ -409,6 +418,7 @@ class _Kept:
     def __init__(self, adapter, job):
         self.adapter, self.thread_id, self.key = adapter, job.thread_id, job.key
         self.native, self.dirs, self.model = job.native_id, set(job.dirs), job.model
+        self.parts = list(job.parts)   # key 是由它算出来的
         self.lock = threading.Lock()
         self.jobs = queue.Queue()
         self.accepting = True       # 还接新的一轮
@@ -479,6 +489,16 @@ class _Kept:
         for job in jobs:
             if not job.answer.done():
                 job.answer.set_exception(exc)
+
+    def retier(self, old, new):
+        """Claude Code 自己换了权限档（计划批准后它就不在计划模式了）：这个进程算作按新档开的，
+        后面同一档的消息接着用它，不用为此换进程。只在原来确实是 old 档时才改。"""
+        with self.lock:
+            if self.parts[_TIER_AT] != old:
+                return False
+            self.parts[_TIER_AT] = new
+            self.key = _kept_key(self.parts)
+            return True
 
     def offer(self, job):
         """把一轮交给这个进程。接下了返回 None；不接就说原因：closed（进程在关或已经关了）、settings（要换进程）。"""
@@ -809,9 +829,9 @@ class ClaudeAdapter:
                    # 建议只在续接已有会话的普通轮次里要；启动参数则看对话台的总开关，免得每轮一变就要换进程
                    suggest=asks if native_id and not compact else None,
                    launch_suggest=bool(asks) or getattr(getattr(sink, "desk", None), "_suggest_enabled", None) is True)
-        # 模型不在里面：换模型在开着的进程上直接切（T3 Code 也是在线切），不用换进程
-        job.key = json.dumps([cwd, tier, job.effort, mcp, job.launch_suggest, tool_prefs.exe("claude") or "",
-                              _claude_chrome((mcp or {}).get("hidden_servers") or ())], sort_keys=True, default=str)
+        job.parts = [cwd, tier, job.effort, mcp, job.launch_suggest, tool_prefs.exe("claude") or "",
+                     _claude_chrome((mcp or {}).get("hidden_servers") or ())]
+        job.key = _kept_key(job.parts)
         for _ in range(3):
             self._attach(job)
             try:
@@ -1006,6 +1026,26 @@ class ClaudeAdapter:
                 if decision == "accept" and answers:
                     return PermissionResultAllow(updated_input={**args, "answers": answers})
                 return PermissionResultDeny(message="用户没有回答这些问题", interrupt=decision == "cancel")
+            plan = _plan_text(args) if tool == "ExitPlanMode" else ""
+            if plan:
+                # 和 Claude Code 对话框里一样把计划摆出来等批准；不批准时把用户写的修改意见交回去，它改完会再来问。
+                decision, answers = await asyncio.to_thread(agent_sink(parent).ask, {**req, "plan": plan})
+                allow, message, interrupt, tier = _plan_reply(decision, answers)
+                if not allow:
+                    return PermissionResultDeny(message=message, interrupt=interrupt)
+                # 批准后 Claude Code 自己退出计划模式（2026-12-21 实测会来一条 permissionMode: default 的状态帧）。
+                # 只有这个对话本来就是「先出计划」档、又是主对话自己的计划时，才把同桥记的档和进程的档跟着改：
+                # 别的档下它自己进的计划模式，批准后回到原来那档，不该被改成「每次都问」。
+                # 「改文件不用再问」：本来就不问（自动改文件、自动审查、完全放开）时不发，免得反而把权限改小了。
+                ups = _plan_edits() if tier == "edits" and kept.parts[_TIER_AT] not in ("edits", "auto", "full") else None
+                planned = not parent and kept.retier("plan", tier)
+                approved = getattr(getattr(sink, "desk", None), "plan_approved", None) if planned else None
+                if approved:
+                    try:
+                        await asyncio.to_thread(approved, kept.thread_id, tier)
+                    except Exception:   # 记档没记上不该让已经批准的计划变成失败
+                        pass
+                return PermissionResultAllow(updated_input=args, updated_permissions=ups)
             decision = await asyncio.to_thread(agent_sink(parent).approval, req)
             if decision in ("accept", "acceptForSession"):
                 ups = list(getattr(context, "suggestions", None) or []) if decision == "acceptForSession" else None
@@ -1550,6 +1590,40 @@ def _questions(args) -> list[dict]:
         out.append({"question": q["question"], "header": str(q.get("header") or "")[:40],
                     "options": options[:8], "multiSelect": q.get("multiSelect") is True})
     return out[:6] if len({q["question"] for q in out}) == len(out) else []
+
+
+PLAN_LIMIT = 60000
+_PLAN_AGAIN = "用户想继续完善计划，先不要动手"
+
+
+def _plan_text(args) -> str:
+    """「退出计划模式」工具带来的计划正文。不是字符串或是空的就返回空，按普通确认处理。"""
+    plan = args.get("plan") if isinstance(args, dict) else None
+    return plan[:PLAN_LIMIT] if isinstance(plan, str) and plan.strip() else ""
+
+
+def _plan_reply(decision, answers):
+    """用户对计划的决定 → 怎么回给工具：（是否放行, 不放行时说的话, 是否就此停下, 放行后同桥该记的权限档）。"""
+    if decision == "accept":
+        return True, "", False, "ask"
+    if decision == "acceptForSession":      # 界面上是「批准，改文件不用再问」
+        return True, "", False, "edits"
+    feedback = answers.get("feedback") if isinstance(answers, dict) else None
+    feedback = feedback.strip() if isinstance(feedback, str) else ""
+    if decision == "decline":
+        return False, ("用户想先改一下计划：" + feedback) if feedback else _PLAN_AGAIN, False, ""
+    return False, "用户没有批准这个计划，先停下", True, ""
+
+
+def _plan_edits():
+    """批准计划时顺带让这个会话之后改文件不再逐次确认。这个版本的 SDK 没有这个类型或拼不出来就返回 None，按普通放行。"""
+    try:
+        from claude_agent_sdk import PermissionUpdate
+        update = PermissionUpdate(type="setMode", mode="acceptEdits", destination="session")
+        update.to_dict()     # 缺字段时这里就报错；带着一条发不出去的更新，SDK 会把整批都丢掉
+        return [update]
+    except Exception:
+        return None
 
 
 def _tool_detail(tool: str, args: dict) -> str:

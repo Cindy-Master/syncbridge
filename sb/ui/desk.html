@@ -146,6 +146,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .ask .q-opt{display:flex;flex-direction:column;gap:2px;text-align:left;padding:8px 12px;width:100%}
 .ask .q-opt[aria-pressed=true]{border-color:var(--accent);background:var(--accent-weak)}
 .ask .q input{width:100%;font:inherit;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
+.ask .plan-body{max-height:min(52vh,460px);overflow:auto;overflow-wrap:anywhere;line-height:1.7;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:8px 0}
+.ask textarea{display:block;width:100%;min-height:56px;max-height:30vh;resize:vertical;font:inherit;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
 .ask .lab{font-size:11px;letter-spacing:1.2px;color:var(--faint);font-weight:600}
 .ask .ttl{font-weight:600;margin:4px 0 2px;display:flex;gap:8px;align-items:center}
 .ask .d{font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;margin:8px 0}
@@ -3176,8 +3178,28 @@ function questionNode(a){
       h("button", {class:"ghost", onclick:() => send("cancel")}, "不回答并停下")));
   return box;
 }
+// 「先出计划」时 Claude 写完计划来等批准：和 Claude Code 对话框里一样把计划摆出来，可以批准，也可以写上想改哪里退回去。
+function planNode(a){
+  const note = h("textarea", {rows:2, maxlength:"4000", placeholder:"想改哪里（可不填）", "aria-label":"想改哪里"});
+  const box = h("div", {class:"ask plan", "data-ask":a.id});
+  const send = async decision => {
+    const feedback = decision === "decline" ? note.value.trim() : "";
+    const controls = [...box.querySelectorAll(".b button,textarea")];
+    controls.forEach(x => x.disabled = true);
+    try { await api("/api/desk/decide", feedback ? {id:a.id, decision, answers:{feedback}} : {id:a.id, decision}); }
+    catch (err){ toast(err.message); controls.forEach(x => x.disabled = false); }
+  };
+  const b = (label, decision, cls) => h("button", {class:cls || "", onclick:() => send(decision)}, label);
+  box.append(h("div", {class:"lab"}, a.data?.subagent ? "等你批准 · 来自子代理 " + (a.data.subagent.name || a.data.subagent.id) : "等你批准"),
+    h("div", {class:"ttl"}, picon(a.provider), "Claude 的计划，等你批准"),
+    h("div", {class:"plan-body md"}, md(a.plan)), note,
+    h("div", {class:"b"}, b("批准，开始做", "accept", "primary"), b("批准，改文件不用再问", "acceptForSession"), b("继续改计划", "decline"),
+      h("span", {class:"sp"}), b("不批准并停下", "cancel", "ghost")));
+  return box;
+}
 function askNode(a){
   if (Array.isArray(a.questions) && a.questions.length) return questionNode(a);
+  if (typeof a.plan === "string" && a.plan) return planNode(a);
   const b = (label, dec, cls) => h("button", {class: cls || "", onclick: async (e) => { e.target.closest(".b").querySelectorAll("button").forEach(x => x.disabled = true);
     try { await api("/api/desk/decide", {id: a.id, decision: dec}); } catch (err){ toast(err.message); } }}, label);
   return h("div", {class: "ask", "data-ask": a.id}, h("div", {class: "lab"},
@@ -3459,6 +3481,11 @@ async function poll(gen){
       else if (e.type === "background"){ background = d.tasks || []; updateRunning(); }
       else if (e.type === "approval"){ approvals.set(d.id, d); $("col").append(askNode(d)); loadThreads(); }
       else if (e.type === "approval_done"){ approvals.delete(d.id); $("col").querySelector(`[data-ask="${d.id}"]`)?.remove(); loadThreads(); }
+      else if (e.type === "mode"){
+        // 计划批准后工具自己已经不在计划模式：这个对话的权限档跟着走。只动这个对话，不改长期记住的那一档
+        cur.mode = d.mode;
+        if (sel.provider === cur.provider) setSelection(sel.provider, sel.model, d.mode);
+      }
       else if (e.type === "notice") $("col").insertBefore(h("div", {class: "note"}, d.text), $("col").querySelector("#live, [data-ask]"));
       else if (e.type === "turn"){
         running = d.state === "started" ? {provider: d.provider} : null;
