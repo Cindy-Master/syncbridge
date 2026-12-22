@@ -30,6 +30,7 @@ from .desk.project_scripts import ProjectScripts
 from .desk.tool_api import bind_browser, check_browser_url, supports_browser
 from .desk.tools_config import ToolsConfig
 from .engine import EngineError
+from .mobile import Mobile, MobileError
 
 UI = Path(__file__).resolve().parent / "ui" / "index.html"
 DESK_UI = Path(__file__).resolve().parent / "ui" / "desk.html"
@@ -403,6 +404,9 @@ class _DeskSettings:
         return self.scripts.run_action(tid, cwd, b["name"])
 
 
+# 手机端的绑定和开关，只给电脑上的页面用。
+_MOBILE = {"mobile/config": {"url": str, "on": bool}, "mobile/add": {}, "mobile/cancel": {}, "mobile/remove": {"dev": str}}
+
 # 参数按白名单接收。多模型只认新建流程已经保存的对话编号。
 _SIDEBAR_POST = {
     "unpin": {"thread": str}, "wake": {"thread": str}, "reorder_pinned": {"ids": list},
@@ -525,6 +529,11 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
             return self.client_address[0] == "127.0.0.1" and (
                 origin is None or origin.lower() == "http://" + self.headers["Host"].lower())
 
+        def _local_page(self):
+            # 绑定手机等于交出整台电脑的操作权：只认电脑上的页面，不认手机和对话里的 AI。
+            return (self._terminal_origin_ok() and self.headers.get("X-SB-Thread") is None
+                    and self.headers.get("X-SB-Mobile") is None)
+
         def _client_disconnected(self):
             # 页面切走时尽早退订。窥看连接，不消耗下一条 HTTP 请求。
             try:
@@ -640,6 +649,10 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     return self._json({"error": "页面已过期，请刷新"}, 403)
                 if u.path == "/api/state":
                     return self._json(app.state())
+                if u.path == "/api/mobile":
+                    if not self._local_page():
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    return self._json(mobile.view())
                 if u.path == "/api/usage/quota":
                     # ThreadingHTTPServer 每个连接单独处理，查询时不持有 app.lock。
                     result = quota.quotas(app)
@@ -820,6 +833,17 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                         raise UserError("找不到指定的服务或对话") from None
                     except (ValueError, OSError, RuntimeError) as e:
                         raise UserError(str(e)) from None
+                elif act in _MOBILE:
+                    if not self._local_page():
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    schema = _MOBILE[act]
+                    if not isinstance(b, dict) or b.keys() != schema.keys() or any(type(b[k]) is not t for k, t in schema.items()):
+                        raise UserError("参数不对")
+                    try:
+                        out = {"mobile/config": mobile.configure, "mobile/add": mobile.add,
+                               "mobile/cancel": mobile.cancel, "mobile/remove": mobile.remove}[act](**b)
+                    except MobileError as e:
+                        raise UserError(str(e)) from None
                 elif act == "usage/quota_access":
                     if (not self._terminal_origin_ok() or self.headers.get("X-SB-Thread") is not None):
                         return self._json({"error": "只接受本机页面操作"}, 403)
@@ -996,6 +1020,9 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
     existing = vars(app).get("_desk") or vars(app).get("desk")
     if existing is not None:
         bind_browser(existing, port)
+    mobile = Mobile(app.env.state, port, token, lambda: (getattr(app, "cfg", None) or {}).get("relay", {}).get("token", ""),
+                    lambda: getattr(app, "_desk", None), getattr(app, "say", lambda *_: None))
+    srv.mobile = mobile          # type: ignore[attr-defined]
     srv.daemon_threads = True
     srv.quit_event = quit_event  # type: ignore[attr-defined]
     srv.token = token            # type: ignore[attr-defined]

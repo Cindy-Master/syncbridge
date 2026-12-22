@@ -407,9 +407,31 @@ dialog h3{margin:0 0 12px;font-size:16px}
   #settings-nav h2,#t-native{display:none}
   .top{padding:0 6px;gap:3px}
 }
+/* ---------- 手机竖屏：对话列表整屏滑出，右栏也占整屏 ---------- */
+#b-menu{display:none}
+@media(max-width:700px){
+  #b-menu{display:inline-flex;position:fixed;left:4px;top:7px;z-index:8;padding:9px}
+  #side{position:fixed;inset:0;width:auto;z-index:12;border:none;transform:translateX(-101%);visibility:hidden;transition:transform .18s,visibility .18s}
+  body.nav #side{transform:none;visibility:visible}
+  .top{padding:0 6px 0 46px} .crumb .proj,.crumb .slash,#script-anchor{display:none}
+  .col{padding:12px 14px 24px} .cwrap{padding-inline:8px !important}
+  .row.me .bub{max-width:90%}
+  #text,input,select,textarea{font-size:16px !important}
+  .th{padding:11px 12px} .foot button.ghost{padding:10px 8px} #panel header button,#settings-nav button{padding:9px 9px}
+  .composer .bar{flex-wrap:wrap} .composer .menu{left:0 !important;right:0 !important;max-width:none}
+  #b-model{max-width:44vw;overflow:hidden;white-space:nowrap}
+  #panel{inset:0;width:auto !important;min-width:0;max-width:none;border:none;box-shadow:none} #grip{display:none}
+  #settingsview,#usageview{padding:54px 12px 12px !important} #syncview{margin-top:50px}
+  #settings-nav{flex-wrap:nowrap;overflow-x:auto} #settings-nav button{flex:none}
+  #settings-content{padding:0 0 30px}
+  dialog{width:calc(100% - 20px);max-width:none;padding:16px;max-height:92vh;overflow:auto}
+  .dbar button{padding:9px 16px} #toast{max-width:92%;width:max-content}
+}
+.qr{display:block;width:min(300px,100%);background:#fff;border-radius:12px;padding:6px;margin:10px 0} .qr svg{display:block;width:100%;height:auto}
 </style>
 </head>
 <body>
+<button class="ghost" id="b-menu" aria-label="对话列表"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
 <aside id="side">
   <div class="brand"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>同桥</div>
   <div class="search">
@@ -948,6 +970,7 @@ document.addEventListener("keydown", e => {
 // ---------- 主区域：对话、同步设置、用量 ----------
 let page = "", usageRange = "7d", usageRequest;
 function showPage(next, openingThread = false){
+  document.body.classList.remove("nav");
   if (page === next) return;
   closeFind();
   page = next;
@@ -973,6 +996,21 @@ if (window.sbDesktop) {
   window.addEventListener("hashchange", () => showPage(pageFromHash()));
   window.sbDesktop.onOpenThread?.(id => openThread(id).catch(e => toast(e.message)));
 }
+// ---------- 手机 ----------
+// 手机竖屏先看到对话列表；安卓的返回键依次关：弹窗、菜单、右栏、设置页，最后回到列表。
+const phone = matchMedia("(max-width:700px)");
+$("b-menu").onclick = () => document.body.classList.add("nav");
+window.sbBack = () => {
+  const open = [...document.querySelectorAll("dialog[open]")].pop();
+  if (open){ if (open.dispatchEvent(new Event("cancel", {cancelable:true}))) open.close(); return true; }
+  const menu = document.querySelector(".cmenu,.menu:not([hidden])");
+  if (menu){ document.body.click(); menu.matches(".cmenu") ? menu.remove() : menu.hidden = true; return true; }
+  if (document.body.classList.contains("nav")) return false;
+  if (!page && !panel.hidden){ setPanel(false); return true; }
+  if (page){ showPage(""); return true; }
+  document.body.classList.add("nav");
+  return true;
+};
 function pageFromHash(){ return ["#usage", "#sync", "#settings"].includes(location.hash) ? location.hash.slice(1) : ""; }
 
 const usageCard = (title, ...rows) => h("section", {class:"usage-card"}, h("h3", {}, title), ...rows);
@@ -1193,7 +1231,7 @@ async function refreshRepo(){
 // ---------- 打开一个对话 ----------
 async function openThread(id, refresh = false){
   const gen = stopPoll();
-  if (!refresh) showPage("", true);
+  if (!refresh){ document.body.classList.remove("nav"); showPage("", true); }
   const v = await api(`/api/desk/thread?id=${encodeURIComponent(id)}`);
   if (gen !== pollGen) return;
   cur = v.thread; items = new Map(v.items.map(i => [i.id, i])); seq = v.seq; running = v.running;
@@ -1237,7 +1275,7 @@ function confirmAction(title, content, label){
   });
 }
 
-const settingsTabs = {connect:"工具接入", chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", archive:"归档", about:"关于"};
+const settingsTabs = {connect:"工具接入", chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", mobile:"手机", archive:"归档", about:"关于"};
 let settingsTab = "connect";
 function openConnect(){
   settingsTab = "connect";
@@ -1328,7 +1366,7 @@ function installParts(tool, card){
     h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
       h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
     h("div", {class:"dbar cc-actions"},
-      ins.url ? h("button", {onclick:async () => { try { await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
+      ins.url ? h("button", {onclick:async () => { try { if (window.sbMobile) window.open(ins.url, "_blank"); else await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
       h("button", {onclick:() => recheckConnect(card, tool.id)}, "装好了，重新检测"))];
 }
 // 同桥自己记的设置，不改这家工具自己的配置
@@ -1388,6 +1426,64 @@ function connectPrefs(tool, prefs, card){
       prefs.exe ? h("button", {class:"ghost cp-exe-auto", onclick:e => save({exe:""}, e.currentTarget)}, "恢复自动") : null)));
   return box;
 }
+// 绑定手机：扫码一次有效，十分钟过期。手机上打开这一页，只给手机自己的设置。
+async function renderMobile(box){
+  if (window.sbMobile){
+    box.append(usageCard("这台手机", hint("通知、锁屏验证和解除绑定都在这里。绑定别的手机要在电脑上操作。"),
+      h("p", {}, h("button", {onclick:() => window.sbMobile.settings()}, "打开手机设置"))));
+    return;
+  }
+  const info = await api("/api/mobile");
+  const url = h("input", {type:"text", id:"mobile-url", value:info.url, placeholder:"https://你的域名/sbm", spellcheck:"false"});
+  const state = h("p", {id:"mobile-state", class:"small muted"}), list = h("div", {id:"mobile-list"}), code = h("div", {id:"mobile-code"});
+  const card = usageCard("用手机操作这台电脑",
+    hint("手机装上同桥安卓版，扫码绑定后就能在外面看进度、发消息、确认操作，也能开终端、改设置。内容端到端加密，服务器只转交密文。"),
+    field("手机中转地址", url), state);
+  const toggle = h("button", {id:"mobile-toggle"}), add = h("button", {id:"mobile-add", class:"primary"}, "绑定一台手机");
+  card.append(h("p", {class:"pref-line"}, toggle, add), code, list);
+  box.append(card);
+  let on = info.on, waiting = false, before = new Set(info.devices.map(d => d.id));
+  const paint = r => {
+    on = r.on;
+    toggle.textContent = r.on ? "关闭手机端" : "打开手机端";
+    add.hidden = !r.on;
+    state.textContent = {off:"没有打开", connecting:"正在连接手机中转…", online:"已连上手机中转", error:r.problem}[r.status];
+    state.classList.toggle("warn", r.status === "error");
+    if (waiting && r.devices.some(d => !before.has(d.id))){ waiting = false; code.replaceChildren(); toast("手机已绑定"); }
+    if (waiting && !r.pending){ waiting = false; code.replaceChildren(hint("二维码已过期，重新生成一张。")); }
+    list.replaceChildren(...(r.devices.length ? [h("h4", {}, "已绑定的手机")] : []), ...r.devices.map(d => prefLine(
+      h("div", {}, d.name, hint(d.online ? "在线" : d.last ? "上次连接 " + when(d.last) : "还没连过")),
+      h("button", {class:"danger", onclick:async () => {
+        if (!confirm(`解除「${d.name}」的绑定？它会立刻断开，要再用得重新扫码。`)) return;
+        try { paint(await api("/api/mobile/remove", {dev:d.id})); } catch (e){ toast(e.message); }
+      }}, "解除绑定"))));
+  };
+  const save = async next => {
+    toggle.disabled = true;
+    try { paint(await api("/api/mobile/config", {url:url.value, on:next})); } catch (e){ toast(e.message); }
+    finally { toggle.disabled = false; }
+  };
+  toggle.onclick = () => save(!on);
+  url.onchange = () => { if (on) save(true); };
+  add.onclick = async () => {
+    add.disabled = true;
+    try {
+      const r = await api("/api/mobile/add", {});
+      before = new Set((await api("/api/mobile")).devices.map(d => d.id)); waiting = true;
+      const qr = h("div", {class:"qr", role:"img", "aria-label":"绑定二维码"});
+      qr.innerHTML = r.svg;
+      code.replaceChildren(hint("用手机上的同桥扫码。只能用一次，十分钟内有效；它等于这台电脑的钥匙，别发给别人。"), qr,
+        prefLine(h("div", {}, hint("扫不了就复制绑定码，粘贴到手机上")), h("button", {onclick:() => copy(r.code)}, "复制绑定码"),
+          h("button", {onclick:async () => { waiting = false; code.replaceChildren(); paint(await api("/api/mobile/cancel", {})); }}, "取消")));
+    } catch (e){ toast(e.message); }
+    finally { add.disabled = false; }
+  };
+  paint(info);
+  const timer = setInterval(async () => {
+    if (!card.isConnected) return clearInterval(timer);
+    try { paint(await api("/api/mobile")); } catch {}
+  }, 2000);
+}
 async function loadSettings(tab = settingsTab){
   if (page !== "settings") return;
   settingsTab = tab;
@@ -1404,6 +1500,7 @@ async function loadSettings(tab = settingsTab){
     if (tab === "snooze") renderPresets(box,(await api("/api/desk/snooze_presets")).presets);
     if (tab === "tools") renderTools(box, await deskPost("tools"));
     if (tab === "connect") renderConnect(box);
+    if (tab === "mobile") await renderMobile(box);
     if (tab === "about"){
       const data = await deskPost("about");
       box.append(usageCard("同桥", "版本 · " + data.version, h("h4", {}, "数据目录"), h("code", {}, data.state)));
@@ -2686,6 +2783,7 @@ function showBrowser(signal){
       if (guest.src === url.href && guest.loadURL) guest.loadURL(url.href).catch(() => message("没能打开网页，请检查网址。"));
       else guest.src = url.href;
     }
+    else if (window.sbMobile) window.open(url.href, "_blank");
     else deskPost("open_web", {url:url.href}).catch(err => toast(err.message));
   };
   address.focus();
@@ -3881,7 +3979,8 @@ input.addEventListener("keydown", e => {
   inlinePaste = e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "v";
   if (e.key === "ArrowUp" || e.key === "ArrowDown") return recallPrompt(e);
   if (e.key !== "Enter" || e.altKey || e.keyCode === 229) return;
-  const ctrl = e.ctrlKey || e.metaKey, needsCtrl = prefs.sendKey === "ctrl";
+  // 手机键盘没有 Shift+回车：回车只换行，用按钮发送。
+  const ctrl = e.ctrlKey || e.metaKey, needsCtrl = prefs.sendKey === "ctrl" || !!window.sbMobile;
   if (ctrl && e.shiftKey && !(needsCtrl && running && (composeText() || pending.length))){
     e.preventDefault(); if (cur && queue[0]) api("/api/desk/queue_now", {thread: cur.id, id: queue[0].id}).catch(err => toast(err.message)); return;
   }
@@ -3995,6 +4094,7 @@ setInterval(() => { if (threads.length) renderList(); }, 60000);   // 「几分�
   await loadThreads();
   const want = new URLSearchParams(location.search).get("thread");
   if (want) await openThread(want); else if (threads[0]) await openThread(threads[0].id);
+  if (phone.matches && !want) document.body.classList.add("nav");
   showPage(pageFromHash());
 })();
 </script>
