@@ -1153,8 +1153,9 @@ class Desk:
         return {"threads": rows}
 
     def _peer_hop(self, tid):
-        """当前这一轮是第几次来回：由用户发起的算 0，由别的对话的消息或回信叫起来的接着往下数。"""
-        users = [i for i in self.store.items(tid) if i["kind"] == "user" and not i["data"].get("steer")]
+        """当前这一轮是第几次来回：看最后一条收到的消息。用户发的（包括插话）算 0，
+        别的对话的消息或回信（包括中途插进来的）接着往下数。"""
+        users = [i for i in self.store.items(tid) if i["kind"] == "user"]
         data = users[-1]["data"] if users else {}
         link = data.get("peer") or data.get("peer_reply") or {}
         return link.get("hop", 0) if isinstance(link.get("hop"), int) else 0
@@ -1187,39 +1188,66 @@ class Desk:
             title = me["title"] or "（未命名）"
             message = (f"【来自对话「{title}」（编号 {tid}）的消息】\n{text}\n\n"
                        "（这是另一个对话里的 AI 发来的。你答完后，回答会自动送回给它。）")
-            self.store.queue_add(to, message, {"peer": {"from": tid, "title": title, "hop": hop}},
-                                 target["provider"], target["model"], target["mode"])
+            q = self.store.queue_add(to, message, {"peer": {"from": tid, "title": title, "hop": hop}},
+                                     target["provider"], target["model"], target["mode"])
             self._wake_event(to, message=True)
             self._queue_event(to)
             busy, paused = to in self.running, bool(target["queue_paused"])
         started = self._drain(to)
-        status = "started" if started else ("paused" if paused and not busy else "queued")
-        note = {"started": "对方已开始处理。", "queued": "对方正在忙，排在它后面。",
+        steered = None if started else self._nudge(to, q)
+        status = "started" if started else "steered" if steered else ("paused" if paused and not busy else "queued")
+        note = {"started": "对方已开始处理。", "steered": "对方正在忙，这条已经插进它当前这一轮，它手上这一步做完就会看到。",
+                "queued": "对方正在忙，这条插不进它当前这一轮，排在它这一轮后面。",
                 "paused": "对方的排队暂停着，用户点「继续」后才会处理。"}[status]
         return {"to": to, "title": target["title"], "status": status, "hop": hop,
                 "next": note + "答完会把回答送回来并叫醒你，不用轮询；没别的事就结束这一轮。"}
 
-    def _peer_reply(self, tid, user, state):
-        """调用方持有 cond。这一轮是别的对话发来的：把回答放进对方的排队并叫醒它，返回要接着发的对话编号。"""
-        peer = (user.get("data") or {}).get("peer")
-        if not isinstance(peer, dict) or self.closing:
+    def _nudge(self, tid, q):
+        """刚排进去的这条（别的对话的消息或回信）：对话正在忙就插进它当前这一轮，手上这一步做完就读到。
+        插不进（工具不支持中途插话、这一轮刚好结束、被别处先取走）就留在排队里，这一轮做完照常发。"""
+        with self.cond:
+            run = self.running.get(tid)
+            if not run or self.closing:
+                return None
+            provider = run["provider"]
+        if not getattr(self.adapters.get(provider), "can_steer", True):
             return None
+        try:
+            user = self._steer(tid, q["text"], [], provider, q["model"], q["mode"], queued=q)
+        except (KeyError, ValueError):
+            return None
+        if user:
+            self._queue_event(tid)
+        return user
+
+    def _peer_replies(self, tid, user, state):
+        """调用方持有 cond。这一轮里别的对话发来的消息（开头那条，和中途插进来的）：各自把回答放进对方的排队。
+        返回 [(对方的编号, 排进去的那条)]。"""
+        if self.closing:
+            return []
+        items = self.store.items(tid)
+        asked = [i for i in items if i["kind"] == "user" and i["ordinal"] >= user["ordinal"]
+                 and isinstance(i["data"].get("peer"), dict) and (i["id"] == user["id"] or i["data"].get("steer"))]
+        return [r for r in (self._peer_reply(tid, ask, state, items) for ask in asked) if r]
+
+    def _peer_reply(self, tid, user, state, items):
+        peer = user["data"]["peer"]
         src = self.store.thread(peer.get("from", ""))
         if not src or src["archived"]:
             return None
         me = self.store.thread(tid) or {}
-        texts = [i["text"] for i in self.store.items(tid)
+        texts = [i["text"] for i in items
                  if i["kind"] == "assistant" and i["ordinal"] > user["ordinal"] and (i["text"] or "").strip()]
         answer = "\n\n".join(texts).strip()[-20000:]
         if state != "done":
             answer = {"error": "对方这一轮出错了", "stopped": "对方这一轮被停下了"}[state] + ("。已有的回答：\n" + answer if answer else "。")
         title = me.get("title") or "（未命名）"
         message = f"【对话「{title}」（编号 {tid}）的回信】\n" + (answer or "（对方没有文字回答）")
-        self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title, "hop": peer.get("hop", 0)}},
-                             src["provider"], src["model"], src["mode"])
+        q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title, "hop": peer.get("hop", 0)}},
+                                 src["provider"], src["model"], src["mode"])
         self._wake_event(src["id"], message=True)
         self._queue_event(src["id"])
-        return src["id"]
+        return src["id"], q
 
     def delegate_capabilities(self, tid):
         providers = self.providers()
@@ -1905,12 +1933,13 @@ class Desk:
                     self.clear_suggestion(tid)
                 wake = self._complete_task(tid, "stopped" if run.get("stopping") else state,
                                            run.get("suppress_wake")) if t["kind"] == "delegate" else None
-                reply_to = self._peer_reply(tid, user, state)
+                replies = self._peer_replies(tid, user, state)
                 self._publish(tid, "turn", {"state": state})
             if wake:
-                self._drain(wake)
-            if reply_to:
-                self._drain(reply_to)
+                self._drain(wake)   # 子任务做完的通知照旧：主对话正在忙就等它这一轮做完
+            for target, q in replies:   # 回信：对方空着就叫起来，正在忙就插进它当前这一轮
+                if not self._drain(target):
+                    self._nudge(target, q)
             if state == "done":
                 self._drain(tid)   # 停下或出错时不接着发，排队的停住，等用户点「继续」
 
