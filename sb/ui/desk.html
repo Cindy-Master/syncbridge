@@ -3308,8 +3308,34 @@ document.addEventListener("keydown", e => {
     else selectMatch(matchIndex + (e.shiftKey ? -1 : 1));
   }
 }, true);
+// 新的动作进来要重画时，不能把你手上正在做的事刷掉：
+// 正拖着选一段文字就先不画（选完再补）；你展开或收起过的工具、子代理卡片和里面的每一步照旧；
+// 提问框、计划卡片、确认卡片原样留着（选了的选项、写了一半的意见、输入框里的光标都不动）。
+let renderPending = false, lastView = "";
+function selectingIn(el){
+  const s = getSelection();
+  return !!s && !s.isCollapsed && s.rangeCount > 0 && !!el && el.contains(s.getRangeAt(0).commonAncestorContainer);
+}
+document.addEventListener("selectionchange", () => {
+  if (renderPending && !selectingIn($("col"))){ renderPending = false; renderAll(true); }
+});
 function renderAll(keepScroll){
+  if (keepScroll && selectingIn($("col"))){ renderPending = true; updateRunning(); return; }
+  renderPending = false;
   const box = $("msgs"), stick = !keepScroll || nearBottom(), top = box.scrollTop;
+  const col = $("col");
+  const wasOpen = new Map([...col.querySelectorAll("details:not([data-find-open])")]
+    .map(el => [el.dataset.id || el.dataset.card, el.open]).filter(([key]) => key));
+  // 你正往下翻看的某条命令输出，重画后还停在原来的位置
+  const scrolled = [...col.querySelectorAll("details[data-id] > pre")].filter(el => el.scrollTop > 0)
+    .map(el => [el.parentElement.dataset.id, el.scrollTop]);
+  const view = (findBar.hidden ? prefs.tools : "line") + "|" + (cur?.id || "");
+  const sameView = view === lastView;     // 换了显示方式（比如改成全部展开）或换了对话，就按新的来，不套旧的
+  lastView = view;
+  const restoreOpen = el => {
+    const key = el.dataset.id || el.dataset.card;
+    if (sameView && key && wasOpen.has(key) && el.dataset.findOpen === undefined) el.open = wasOpen.get(key);
+  };
   const list = [...items.values()].sort((a, b) => a.ordinal - b.ordinal), out = [];
   showContext(list);
   const mode = findBar.hidden ? prefs.tools : "line";
@@ -3335,7 +3361,19 @@ function renderAll(keepScroll){
     if (live) out.push(liveRow(t.user));
   });
   const qb = queueBox(); if (qb) out.push(qb);
-  $("col").replaceChildren(...(out.length ? out : [h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"), "中途可以随时在输入框右下角换工具。")]), ...[...approvals.values()].map(askNode));
+  for (const el of out){
+    if (el.tagName === "DETAILS") restoreOpen(el);
+    el.querySelectorAll?.("details").forEach(restoreOpen);
+  }
+  // 等你确认、等你回答的卡片不拆下来重做：别的都换掉，它们留在原处（连焦点都不丢），新来的才新建
+  for (const el of [...col.children]) if (!(el.dataset.ask && approvals.has(el.dataset.ask))) el.remove();
+  const kept = new Set([...col.children].map(el => el.dataset.ask));
+  col.prepend(...(out.length ? out : [h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"), "中途可以随时在输入框右下角换工具。")]));
+  for (const a of approvals.values()) if (!kept.has(a.id)) col.append(askNode(a));
+  if (sameView) for (const [id, at] of scrolled){
+    const pre = [...col.querySelectorAll("details[data-id] > pre")].find(el => el.parentElement.dataset.id === id);
+    if (pre) pre.scrollTop = at;
+  }
   updateRunning(); box.scrollTop = stick ? box.scrollHeight : top;
 }
 function queueBox(){
@@ -3389,15 +3427,23 @@ function upsert(i){
     renderAll(true);
     return;
   }
-  const old = $("col").querySelector(`[data-id="${i.id}"]`); const n = node(i, !i.data?.subagent && i.kind === "assistant" && firstAiInTurn(i), !!i.data?.subagent);
-  const wasOpen = old && old.tagName === "DETAILS" && old.open; if (wasOpen) n.open = true;
+  const old = $("col").querySelector(`[data-id="${i.id}"]`);
+  if (old && selectingIn(old)){ renderPending = true; return; }     // 正选着这一条里的字：选完再换
+  const n = node(i, !i.data?.subagent && i.kind === "assistant" && firstAiInTurn(i), !!i.data?.subagent);
+  if (old && old.tagName === "DETAILS" && n.tagName === "DETAILS") n.open = old.open;    // 你展开或收起过的照旧
+  const readAt = old?.querySelector?.(":scope > pre")?.scrollTop || 0;
   if (old) old.replaceWith(n); else { $("col").querySelector(".empty")?.remove(); $("col").insertBefore(n, $("col").querySelector("#live, [data-ask]")); }
+  if (readAt){ const pre = n.querySelector?.(":scope > pre"); if (pre) pre.scrollTop = readAt; }      // 正往下翻看的输出不跳回开头
 }
 const dirty = new Set(); let raf = 0;   // 流式文字：一帧最多重排一次
 function paintLater(id){
   dirty.add(id);
   if (!raf) raf = requestAnimationFrame(() => { raf = 0;
-    for (const x of dirty){ const i = items.get(x), b = $("col").querySelector(`[data-id="${x}"] .bub`); if (i && b) b.replaceChildren(md(i.text)); }
+    for (const x of dirty){
+      const i = items.get(x), b = $("col").querySelector(`[data-id="${x}"] .bub`);
+      if (i && b && selectingIn(b)) renderPending = true;     // 正选着这段还在出的回答里的字：先不动它
+      else if (i && b) b.replaceChildren(md(i.text));
+    }
     dirty.clear(); });
 }
 let background = [];   // 这个对话后台还在跑的活（没有一轮在跑时，停止按钮停的是它们）
