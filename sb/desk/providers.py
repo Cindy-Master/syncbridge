@@ -392,8 +392,8 @@ class _Reopen(Exception):
 
 
 def _kept_key(parts):
-    """一个进程的启动设置：[目录, 权限档, 思考等级, MCP, 建议开关, 程序位置, 浏览器]。两轮的一样才能共用进程。
-    模型不在里面：换模型在开着的进程上直接切（T3 Code 也是在线切），不用换进程。"""
+    """一个进程的启动设置：[目录, 权限档, MCP, 建议开关, 程序位置, 浏览器]。两轮的一样才能共用进程。
+    模型和思考等级不在里面：在开着的进程上直接切（T3 Code 也是在线切），不用换进程。"""
     return json.dumps(parts, sort_keys=True, default=str)
 
 
@@ -417,7 +417,7 @@ class _Kept:
 
     def __init__(self, adapter, job):
         self.adapter, self.thread_id, self.key = adapter, job.thread_id, job.key
-        self.native, self.dirs, self.model = job.native_id, set(job.dirs), job.model
+        self.native, self.dirs, self.model, self.effort = job.native_id, set(job.dirs), job.model, job.effort
         self.parts = list(job.parts)   # key 是由它算出来的
         self.lock = threading.Lock()
         self.jobs = queue.Queue()
@@ -508,7 +508,10 @@ class _Kept:
             if not job.wake:
                 # 压缩不带思考等级，照这个进程现有的设置做，不算换设置
                 same = job.compact or job.key == self.key
-                if not same or job.native_id != self.native or not set(job.dirs) <= self.dirs:
+                # 思考等级换成另一档可以在线切；从指定的一档改回「按默认」要换进程，才会重新读用户自己的设置
+                # （T3 Code：canApplyClaudeSelectionLive）
+                cleared = not job.compact and not job.effort and bool(self.effort)
+                if not same or cleared or job.native_id != self.native or not set(job.dirs) <= self.dirs:
                     return "settings"
             job.kept = self
             self.jobs.put(job)
@@ -829,7 +832,7 @@ class ClaudeAdapter:
                    # 建议只在续接已有会话的普通轮次里要；启动参数则看对话台的总开关，免得每轮一变就要换进程
                    suggest=asks if native_id and not compact else None,
                    launch_suggest=bool(asks) or getattr(getattr(sink, "desk", None), "_suggest_enabled", None) is True)
-        job.parts = [cwd, tier, job.effort, mcp, job.launch_suggest, tool_prefs.exe("claude") or "",
+        job.parts = [cwd, tier, mcp, job.launch_suggest, tool_prefs.exe("claude") or "",
                      _claude_chrome((mcp or {}).get("hidden_servers") or ())]
         job.key = _kept_key(job.parts)
         for _ in range(3):
@@ -1297,6 +1300,16 @@ class ClaudeAdapter:
                     kept.accepting = False
                 job.answer.set_exception(_Reopen())
                 return
+        if not job.wake and not compact and job.effort and job.effort != kept.effort:
+            try:    # 换思考等级：也在开着的进程上直接切
+                await _set_effort(client, job.effort)
+                kept.effort = job.effort
+            except Exception:
+                kept.job, kept.retire = None, True
+                with kept.lock:
+                    kept.accepting = False
+                job.answer.set_exception(_Reopen())
+                return
         prompt = job.user_text
         ctx = handoff.as_text(job.history, job.tools_used) if job.history else ""
         if ctx:
@@ -1528,6 +1541,19 @@ class ClaudeAdapter:
             detail = f"，压缩前 {tokens} tokens" if isinstance(tokens, int) else ""
             return {"notice": f"Claude Code 已压缩上下文（compact_boundary{detail}）"}
         return {"native_id": session, "error": error}
+
+
+async def _set_effort(client, level):
+    """在开着的进程上换思考等级（Claude Code 的 apply_flag_settings 控制请求，T3 Code 的 applyFlagSettings）。
+    2026-12-22 实测：发出后 get_settings 里实际生效的等级立刻跟着变。没换成就抛错，由调用方换进程。"""
+    request = getattr(getattr(client, "_query", None), "_send_control_request", None)
+    if not callable(request):
+        raise RuntimeError("这个版本的 SDK 不能在线换思考等级")
+    await asyncio.wait_for(request({"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}), timeout=10)
+    seen = await asyncio.wait_for(request({"subtype": "get_settings"}), timeout=10)
+    applied = (seen.get("applied") or {}).get("effort") if isinstance(seen, dict) else None
+    if applied is not None and applied != level:
+        raise RuntimeError("思考等级没换成")
 
 
 async def _to_background(client, tool_use_ids):
@@ -2324,6 +2350,51 @@ class CodexAdapter(_RpcAdapter):
                         held.commands.pop(item, None)
         with self._hold:
             return bool(held.commands)
+
+    def _held_for(self, thread_id):
+        with self._hold:
+            return next((h for h in self._held.values() if h.app_thread == thread_id), None)
+
+    def background(self, thread_id) -> list:
+        """这个对话后台还在跑的活（给界面看）：子代理、后台命令。只看登记，不去问本机服务：
+        界面拿着锁来问，不能在这里等。Codex 偶尔漏报命令结束，多亮一会儿停止按钮无妨，点了会核实并清掉。"""
+        held = self._held_for(thread_id)
+        if held is None or not _alive(held.rpc):
+            return []
+        with self._hold:
+            agents = [held.agents.get(child) or "子代理" for child in held.turns if child != held.native]
+            commands = len(held.commands)
+        return [f"子代理 {name}" for name in agents] + ([f"{commands} 个后台命令"] if commands else [])
+
+    def release(self, thread_id) -> bool:
+        """没有一轮在跑时停掉这个对话后台的活：子代理逐个中断，后台终端逐个结束。回退、新会话、归档时也用。"""
+        held = self._held_for(thread_id)
+        if held is None or not _alive(held.rpc):
+            return False
+        with self._hold:
+            children = [(child, turn) for child, turn in held.turns.items() if child != held.native and turn]
+            terminals = [(row[0], row[1]) for row in held.commands.values() if row[1]]
+            if len(held.stopping) > 64:
+                held.stopping.clear()
+            # 是用户要停的：这些子代理的轮次、这些命令所在的轮次，迟到的通知不再叫人来接，也不去告诉 Codex
+            held.stopping.update(turn for _, turn in children)
+            held.stopping.update(row[2] for row in held.commands.values() if row[2])
+            held.owed.clear()
+        for child, turn in children:
+            try:
+                held.rpc.call("turn/interrupt", {"threadId": child, "turnId": turn}, timeout=10)
+            except Exception:
+                pass    # 它刚好自己结束了
+        for thread, pid in terminals:
+            self._terminate(held, held.rpc, thread, pid)
+        with self._hold:
+            for child, _ in children:
+                held.turns.pop(child, None)
+            # 没报进程编号的命令结束不了，也查不到：既然用户说停，就不再把它算作后台的活
+            for item, row in list(held.commands.items()):
+                if not row[1]:
+                    del held.commands[item]
+        return bool(children or terminals)
 
     def _work(self) -> bool:
         with self._hold:
