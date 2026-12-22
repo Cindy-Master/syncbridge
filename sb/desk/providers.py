@@ -376,6 +376,7 @@ class _ClaudeSession:
 _KEEP_IDLE = 120            # 空闲多久关掉开着的 Claude Code 进程。T3 Code 是两分钟（DEFAULT_IDLE_TIMEOUT_MS）
 _KEEP_MAX_PIN = 4 * 3600    # 只是「之后可能还有定时任务」时最多再留多久。T3 Code 是四小时（DEFAULT_MAX_IDLE_PIN_MS）
 _KEEP_POLL = 0.1            # 两轮之间多久看一眼有没有新的一轮
+_STOP_GRACE = 10            # 点了停止多久还没停就关进程。T3 Code 是十秒
 _KEEP_CONFIRM = 300         # 提醒过「换设置会停掉后台的活」之后，这段时间内再发一次就照办
 _TASK_ENDED = frozenset({"completed", "failed", "killed", "stopped", "cancelled", "canceled"})
 _CLAUDE_KEEPS_WORK = ("Claude 后台还有命令或子代理在跑。这次换了模型、权限或工具设置，要换一个进程才生效，会把它们一起停掉。"
@@ -408,7 +409,7 @@ class _Kept:
         self.stop = threading.Event()
         self.tasks = {}             # 还没结束的后台任务：编号 → 类型
         self.wake_until = 0.0       # 定了时要回来叫醒的，最晚到什么时候
-        self.refused = float("-inf")
+        self.refused, self.refused_key = float("-inf"), None
         self.pre = []               # 两轮之间它自己又开始说话：先读到的消息
         self.orphan = False         # 没有人接它的输出了：读掉不要
         self.job, self.last, self.tail = None, job, None
@@ -690,10 +691,19 @@ class ClaudeAdapter:
             sink.item("permission-mode", "notice", _NO_CLAUDE_AUTO)
         attachments = attachments or []
         asks = getattr(sink, "suggest", None)
+        dirs = {str(Path(a["path"]).parent) for a in attachments}
+        root = getattr(getattr(sink, "desk", None), "attach_dir", None)
+        if isinstance(root, Path):
+            own = root / str(thread_id)
+            try:
+                own.mkdir(parents=True, exist_ok=True)
+                dirs.add(str(own))
+            except OSError:
+                pass
         job = _Job(thread_id=thread_id, cwd=cwd, native_id=native_id or "", model=model or "", tier=tier,
                    history=history, tools_used=tools_used, user_text=user_text, sink=sink, mcp=mcp,
                    attachments=attachments, compact=compact, effort=effort or "", human=human, wake=wake,
-                   dirs=sorted({str(Path(a["path"]).parent) for a in attachments}),
+                   dirs=sorted(dirs),
                    # 建议只在续接已有会话的普通轮次里要；启动参数则看对话台的总开关，免得每轮一变就要换进程
                    suggest=asks if native_id and not compact else None,
                    launch_suggest=bool(asks) or getattr(getattr(sink, "desk", None), "_suggest_enabled", None) is True)
@@ -712,9 +722,14 @@ class ClaudeAdapter:
             reason = kept.offer(job)
             if reason is None:
                 return
-            if reason == "settings" and kept.pending_work() and time.monotonic() - kept.refused > _KEEP_CONFIRM:
-                kept.refused = time.monotonic()
-                raise RuntimeError(_CLAUDE_KEEPS_WORK)   # T3 Code：ClaudeBackgroundWorkBlocksQueryReplacementError
+            if reason == "settings" and kept.pending_work():
+                # 「再发一次就照办」只认用户本人、同一组设置；别的对话发来的消息、子任务通知不算确认
+                confirmed = (job.human and kept.refused_key == job.key
+                             and time.monotonic() - kept.refused <= _KEEP_CONFIRM)
+                if not confirmed:
+                    if job.human:
+                        kept.refused, kept.refused_key = time.monotonic(), job.key
+                    raise RuntimeError(_CLAUDE_KEEPS_WORK)   # T3 Code：ClaudeBackgroundWorkBlocksQueryReplacementError
             kept.close()
             kept.thread.join(timeout=25)
             if kept.thread.is_alive():
@@ -949,10 +964,14 @@ class ClaudeAdapter:
                 return job
             if kept.pre and not kept.orphan:
                 if time.monotonic() >= ask_at:
-                    asked, ask_at = asked + 1, time.monotonic() + 10
-                    answer = await asyncio.to_thread(kept.ask_wake) if asked <= 3 else None
+                    answer = await asyncio.to_thread(kept.ask_wake) if asked < 3 else None
                     if answer is None:
+                        # 这个对话归档了、换了工具，或者开了三次都没人来接：读掉不要。下一轮开始时复位。
                         kept.pre, kept.orphan = [], True
+                    elif answer:
+                        asked, ask_at = asked + 1, time.monotonic() + 10    # 开了一轮，等它来接
+                    else:
+                        ask_at = time.monotonic() + 1                       # 上一轮还在收尾：马上再问
                 await asyncio.sleep(_KEEP_POLL)
                 continue
             frame = await query.receive_frame(anyio.current_time() + _KEEP_POLL)
@@ -1027,6 +1046,7 @@ class ClaudeAdapter:
         completed = False
         kept.received.clear()
         kept.answered = False
+        kept.orphan = False
         kept.job = job
         live = self._live[thread_id] = (kept.loop, client)
         pre, kept.pre = kept.pre, []      # 两轮之间它自己先说的，算进这一轮
@@ -1047,12 +1067,28 @@ class ClaudeAdapter:
                     done()      # 它那一轮已经整个读到了
                     return
             else:
+                if stopped():
+                    done()      # 进程还在启动时就点了停止：这条不发了
+                    return
                 images = [a for a in attachments if a.get("kind") == "image"]
                 # 和在 Claude Code 对话框里打字一样：用户本人发的消息带「人」的来源标记
                 await client.query(_with_images(prompt, images, human=job.human))
             async for message in _until_idle(client, stopped, done):
                 yield message
 
+        async def give_up():
+            """点了停止，Claude Code 十秒还没停下来：关掉进程，免得一直卡在「正在停止」。"""
+            while not stopped():
+                await asyncio.sleep(0.2)
+            await asyncio.sleep(_STOP_GRACE)
+            process = kept.process()
+            if process is not None and process.returncode is None:
+                try:
+                    process.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+
+        guard = asyncio.ensure_future(give_up())
         try:
             currents = {}
             snapshot, snapshot_id, snapshot_model = {}, None, None
@@ -1158,11 +1194,16 @@ class ClaudeAdapter:
                         # 是用户点了停止：Claude Code 停下后回「执行中断」加内部诊断（[ede_diagnostic] …），不算出错
                         error = None
         finally:
+            guard.cancel()
             done()
             kept.last, kept.job = job, None
         kept.native = session
-        if stopped() or error or compact:
-            kept.retire = True      # 点了停止就连后台的活一起停；出错和压缩之后换一个干净的进程
+        if not completed and not error and not stopped() and not job.wake:
+            # 进程没给结果就结束了（多半是它自己退出了），不能当成正常做完
+            error = "Claude Code 没有给出结果就结束了，这一轮可能没做完。请重发。"
+        if stopped() or ((error or compact) and not kept.pending_work()):
+            # 点了停止就连后台的活一起停。出错和压缩之后换一个干净的进程，但后台还有活时不换（T3 Code 也留着）
+            kept.retire = True
         if not kept.open_for_more():
             with kept.lock:
                 kept.accepting = False
