@@ -486,7 +486,7 @@ class ClaudeAdapter:
             return rows
 
     def run_turn(self, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                 mcp=None, attachments=None, compact=False, effort="") -> dict:
+                 mcp=None, attachments=None, compact=False, effort="", human=True) -> dict:
         previous = self._tails.get(thread_id)
         if previous:
             stop, worker = previous
@@ -506,7 +506,7 @@ class ClaudeAdapter:
             def run():
                 try:
                     try:
-                        result = asyncio.run(self._run(*args, answer=answer))
+                        result = asyncio.run(self._run(*args, answer=answer, human=human))
                     finally:
                         self._live.pop(thread_id, None)
                         with self._lock:
@@ -520,11 +520,11 @@ class ClaudeAdapter:
             threading.Thread(target=run, daemon=True).start()
             return answer.result()
         try:
-            return asyncio.run(self._run(*args))
+            return asyncio.run(self._run(*args, human=human))
         finally:
             self._live.pop(thread_id, None)
 
-    steer_marks_human = True   # 调度器会告诉这里：这句插话是用户本人说的，还是别的对话里的 AI 发来的
+    steer_marks_human = True   # 调度器会告诉这里：这条消息（开头的或插进来的）是用户本人说的，还是别的对话里的 AI 发来的
 
     def steer(self, thread_id, text, attachments=None, human=False) -> bool:
         """往正在跑的这一轮里插话：Claude Code 等手上这个工具调用做完就读到（priority=next，不打断工具）。
@@ -603,7 +603,7 @@ class ClaudeAdapter:
                 raise TimeoutError("Claude 建议线程还没退出")
 
     async def _run(self, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                   mcp, attachments, compact, effort="", *, answer=None) -> dict:
+                   mcp, attachments, compact, effort="", *, answer=None, human=True) -> dict:
         quiet_sdk()
         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
                                       PermissionResultDeny, ResultMessage, StreamEvent, SystemMessage, TextBlock,
@@ -711,10 +711,8 @@ class ClaudeAdapter:
                 self._commands = list(details.values())
                 self.commands_version += 1
             images = [a for a in attachments if a.get("kind") == "image"]
-            if images:
-                await client.query(_with_images(prompt, images))
-            else:
-                await client.query(prompt)
+            # 和在 Claude Code 对话框里打字一样：用户本人发的消息带「人」的来源标记
+            await client.query(_with_images(prompt, images, human=human))
             currents = {}
             snapshot, snapshot_id, snapshot_model = {}, None, None
             async for msg in client.receive_response():

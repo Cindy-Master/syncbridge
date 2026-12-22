@@ -1841,6 +1841,9 @@ class Desk:
                     sink.reset_effort(effort)
                     effort = ""
             options = {"effort": effort} if effort else {}
+            if getattr(ad, "steer_marks_human", False):
+                # 别的对话的消息、回信、子任务通知不是用户本人说的
+                options["human"] = not _follows_thread(user["data"])
             # Claude / ACP 用文字前缀交接，会遮住原生命令。延迟补交，不能把没发过的历史记为已读。
             # Codex 的历史通过独立 RPC 注入，不影响命令文本。
             raw_command = False
