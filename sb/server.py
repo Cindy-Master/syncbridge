@@ -652,7 +652,7 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 if u.path == "/api/mobile":
                     if not self._local_page():
                         return self._json({"error": "只接受本机页面操作"}, 403)
-                    return self._json(mobile.view())
+                    return self._json(mobile().view())
                 if u.path == "/api/usage/quota":
                     # ThreadingHTTPServer 每个连接单独处理，查询时不持有 app.lock。
                     result = quota.quotas(app)
@@ -840,8 +840,7 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     if not isinstance(b, dict) or b.keys() != schema.keys() or any(type(b[k]) is not t for k, t in schema.items()):
                         raise UserError("参数不对")
                     try:
-                        out = {"mobile/config": mobile.configure, "mobile/add": mobile.add,
-                               "mobile/cancel": mobile.cancel, "mobile/remove": mobile.remove}[act](**b)
+                        out = getattr(mobile(), act[7:].replace("config", "configure"))(**b)
                     except MobileError as e:
                         raise UserError(str(e)) from None
                 elif act == "usage/quota_access":
@@ -1014,15 +1013,24 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 traceback.print_exc()
                 return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    made = []
+
+    def mobile():
+        # 用到才创建：只提供对话库的嵌入方没有数据目录，也用不到手机端。
+        if not made:
+            made.append(Mobile(app.env.state, port, token, lambda: (getattr(app, "cfg", None) or {}).get("relay", {}).get("token", ""),
+                               lambda: getattr(app, "_desk", None), getattr(app, "say", lambda *_: None)))
+        return made[0]
+
+    class Server(ThreadingHTTPServer):
+        mobile = property(lambda self: mobile())
+
+    srv = Server(("127.0.0.1", port), H)
     port = srv.server_port
     settings = _DeskSettings(app, port)
     existing = vars(app).get("_desk") or vars(app).get("desk")
     if existing is not None:
         bind_browser(existing, port)
-    mobile = Mobile(app.env.state, port, token, lambda: (getattr(app, "cfg", None) or {}).get("relay", {}).get("token", ""),
-                    lambda: getattr(app, "_desk", None), getattr(app, "say", lambda *_: None))
-    srv.mobile = mobile          # type: ignore[attr-defined]
     srv.daemon_threads = True
     srv.quit_event = quit_event  # type: ignore[attr-defined]
     srv.token = token            # type: ignore[attr-defined]
