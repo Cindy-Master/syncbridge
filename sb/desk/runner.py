@@ -229,13 +229,21 @@ class _Sink:
         self.desk._publish(self.tid, "item", it)
 
     def approval(self, req: dict) -> str:
+        return self._wait(req)["decision"] or "decline"
+
+    def ask(self, req: dict) -> tuple[str, dict]:
+        """工具想问用户几个问题（req["questions"]）：界面上给提问框，返回（决定, {问题: 答案}）。"""
+        slot = self._wait(req)
+        return slot["decision"] or "decline", slot.get("answers") or {}
+
+    def _wait(self, req: dict) -> dict:
         req = self.clean(req)
         rid = str(uuid.uuid4())
         slot = {"event": threading.Event(), "decision": None, "thread": self.tid, "req": req,
                 "provider": self.provider, "created": time.time()}
         with self.desk.cond:
             if self.cancelled.is_set() or self.finished or self.desk.closing:
-                return "cancel"
+                return {"decision": "cancel"}
             self.desk._wake_event(self.tid)
             self.desk.approvals[rid] = slot
             child = self.desk.store.thread(self.tid)
@@ -256,7 +264,7 @@ class _Sink:
                                                        data={"pending": False})
                 self.desk._publish(parent, "item", resolved)
             self.desk._publish(self.tid, "approval_done", {"id": rid, "decision": slot["decision"]})
-        return slot["decision"] or "decline"
+        return slot
 
     @_sink_write
     def finish_running(self, interrupted: bool):
@@ -1779,13 +1787,23 @@ class Desk:
                 pending.add("desk")
         return {"finished": sorted(active - pending), "timed_out": sorted(pending)}
 
-    def decide(self, rid: str, decision: str) -> None:
+    def decide(self, rid: str, decision: str, answers=None) -> None:
         with self.cond:
             slot = self.approvals.get(rid)
             if not slot or slot["event"].is_set():
                 raise KeyError("这个确认请求已经结束了")
             if decision not in ("accept", "acceptForSession", "decline", "cancel"):
                 raise ValueError("未知的选择")
+            questions = slot["req"].get("questions")
+            if questions and decision == "accept":
+                # 提问框：每个问题都要有答案，答案只能对着工具问的那些问题
+                asked = [q["question"] for q in questions]
+                if (not isinstance(answers, dict) or set(answers) != set(asked)
+                        or not all(isinstance(v, str) and v.strip() and len(v) <= 4000 for v in answers.values())):
+                    raise ValueError("每个问题都要选一个答案或自己写一个")
+                slot["answers"] = {q: answers[q].strip() for q in asked}
+            elif answers:
+                raise ValueError("这个确认不需要答案")
             slot["decision"] = decision
             slot["event"].set()
 

@@ -949,7 +949,7 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     out["stopped"] = app.desk.stop(b.get("thread", ""))
                 elif act == "desk/decide":
                     try:
-                        app.desk.decide(b.get("id", ""), b.get("decision", ""))
+                        app.desk.decide(b.get("id", ""), b.get("decision", ""), b.get("answers"))
                     except (ValueError, KeyError) as e:
                         raise UserError(str(e).strip("'")) from None
                 elif act in ("desk/queue_now", "desk/queue_remove", "desk/resume"):

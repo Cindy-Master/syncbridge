@@ -141,6 +141,11 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .note{text-align:center;color:var(--faint);font-size:12px;margin:10px 0}
 .err{background:var(--bad-weak);color:var(--bad);border-radius:12px;padding:10px 14px;margin:10px 0;white-space:pre-wrap;font-size:13px}
 .ask{border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0}
+.ask .q{margin:12px 0 4px} .ask .q-h{font-weight:600;margin-bottom:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ask .q-opts{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
+.ask .q-opt{display:flex;flex-direction:column;gap:2px;text-align:left;padding:8px 12px;width:100%}
+.ask .q-opt[aria-pressed=true]{border-color:var(--accent);background:var(--accent-weak)}
+.ask .q input{width:100%;font:inherit;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
 .ask .lab{font-size:11px;letter-spacing:1.2px;color:var(--faint);font-weight:600}
 .ask .ttl{font-weight:600;margin:4px 0 2px;display:flex;gap:8px;align-items:center}
 .ask .d{font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;margin:8px 0}
@@ -3134,7 +3139,45 @@ function node(i, showWho = true, side = false){
   if (i.kind === "error") return h("div", {class: "err", "data-id": i.id}, `${NAMES[i.provider] || ""} 出错：${i.text}`);
   return h("div", {class: "note", "data-id": i.id}, i.text);
 }
+// 工具想问你几个问题：和 Claude Code 对话框里一样，给能点选的选项，也可以自己写。
+function questionNode(a){
+  const picked = a.questions.map(() => ({set:new Set(), other:""}));
+  const submit = h("button", {class:"primary", disabled:true}, "提交");
+  const ready = () => { submit.disabled = !a.questions.every((q, n) => picked[n].set.size || picked[n].other.trim()); };
+  const blocks = a.questions.map((q, n) => {
+    const opts = h("div", {class:"q-opts"});
+    const other = h("input", {type:"text", maxlength:"2000", placeholder:q.options.length ? "其他（自己写）" : "写下你的回答", "aria-label":"自己写的回答"});
+    const paint = () => { for (const b of opts.children) b.setAttribute("aria-pressed", String(picked[n].set.has(b.dataset.label))); ready(); };
+    for (const o of q.options) opts.append(h("button", {type:"button", class:"q-opt", "data-label":o.label, "aria-pressed":"false", onclick:() => {
+      const s = picked[n].set;
+      if (q.multiSelect) s.has(o.label) ? s.delete(o.label) : s.add(o.label);
+      else { s.clear(); s.add(o.label); picked[n].other = other.value = ""; }
+      paint();
+    }}, h("b", {}, o.label), o.description ? h("span", {class:"small muted"}, o.description) : null));
+    other.oninput = () => { picked[n].other = other.value; if (!q.multiSelect && other.value.trim()) picked[n].set.clear(); paint(); };
+    return h("div", {class:"q"}, h("div", {class:"q-h"}, q.header ? h("span", {class:"st"}, q.header) : null, q.question,
+      q.multiSelect ? h("span", {class:"small muted"}, "可以多选") : null), opts, other);
+  });
+  const box = h("div", {class:"ask question", "data-ask":a.id});
+  const send = async decision => {
+    const answers = {};
+    if (decision === "accept") a.questions.forEach((q, n) => {
+      answers[q.question] = [...picked[n].set, ...(picked[n].other.trim() ? [picked[n].other.trim()] : [])].join(", ");
+    });
+    const controls = [...box.querySelectorAll("button,input")];
+    controls.forEach(x => x.disabled = true);
+    try { await api("/api/desk/decide", decision === "accept" ? {id:a.id, decision, answers} : {id:a.id, decision}); }
+    catch (err){ toast(err.message); controls.forEach(x => x.disabled = false); ready(); }
+  };
+  submit.onclick = () => send("accept");
+  box.append(h("div", {class:"lab"}, a.data?.subagent ? "想问你 · 来自子代理 " + (a.data.subagent.name || a.data.subagent.id) : "想问你"),
+    h("div", {class:"ttl"}, picon(a.provider), (NAMES[a.provider] || "") + " 有问题要你定"), ...blocks,
+    h("div", {class:"b"}, submit, h("button", {onclick:() => send("decline")}, "跳过，不回答"), h("span", {class:"sp"}),
+      h("button", {class:"ghost", onclick:() => send("cancel")}, "不回答并停下")));
+  return box;
+}
 function askNode(a){
+  if (Array.isArray(a.questions) && a.questions.length) return questionNode(a);
   const b = (label, dec, cls) => h("button", {class: cls || "", onclick: async (e) => { e.target.closest(".b").querySelectorAll("button").forEach(x => x.disabled = true);
     try { await api("/api/desk/decide", {id: a.id, decision: dec}); } catch (err){ toast(err.message); } }}, label);
   return h("div", {class: "ask", "data-ask": a.id}, h("div", {class: "lab"},

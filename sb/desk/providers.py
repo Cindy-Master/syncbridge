@@ -165,6 +165,9 @@ class _SubagentSink:
     def approval(self, req):
         return self.sink.approval({**req, "data": self.data})
 
+    def ask(self, req):
+        return self.sink.ask({**req, "data": self.data})
+
 
 def _servers(mcp):
     if not mcp:
@@ -630,6 +633,14 @@ class ClaudeAdapter:
                    "detail": _tool_detail(tool, args), "reason": getattr(context, "decision_reason", None) or ""}
             parent = (parents.get(getattr(context, "tool_use_id", None))
                       or getattr(context, "parent_tool_use_id", None) or getattr(context, "agent_id", None))
+            questions = _questions(args) if tool == "AskUserQuestion" else []
+            if questions:
+                # 和 Claude Code 对话框里一样给一个能点选的提问框，把答案交回工具。
+                # 原样放行而不带答案的话，工具只会得到「The user did not answer the questions.」
+                decision, answers = await asyncio.to_thread(agent_sink(parent).ask, {**req, "questions": questions})
+                if decision == "accept" and answers:
+                    return PermissionResultAllow(updated_input={**args, "answers": answers})
+                return PermissionResultDeny(message="用户没有回答这些问题", interrupt=decision == "cancel")
             decision = await asyncio.to_thread(agent_sink(parent).approval, req)
             if decision in ("accept", "acceptForSession"):
                 ups = list(getattr(context, "suggestions", None) or []) if decision == "acceptForSession" else None
@@ -873,6 +884,19 @@ def _codex_inputs(text: str, attachments) -> list[dict]:
         else:
             inputs.append({"type": "mention", "name": a["name"], "path": a["path"]})
     return inputs
+
+
+def _questions(args) -> list[dict]:
+    """「向用户提问」工具带来的问题，整理成界面要的样子。格式不对就返回空，按普通确认处理。"""
+    out = []
+    for q in args.get("questions") if isinstance(args, dict) and isinstance(args.get("questions"), list) else []:
+        if not isinstance(q, dict) or not isinstance(q.get("question"), str) or not q["question"].strip():
+            return []
+        options = [{"label": o["label"][:200], "description": str(o.get("description") or "")[:500]}
+                   for o in q.get("options") or [] if isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"].strip()]
+        out.append({"question": q["question"], "header": str(q.get("header") or "")[:40],
+                    "options": options[:8], "multiSelect": q.get("multiSelect") is True})
+    return out[:6] if len({q["question"] for q in out}) == len(out) else []
 
 
 def _tool_detail(tool: str, args: dict) -> str:
