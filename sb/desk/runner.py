@@ -650,10 +650,19 @@ class Desk:
             if missing:
                 self._notice(tid, _AGY_MODEL_GONE, "antigravity")
 
-    def thread_view(self, tid: str) -> dict:
+    def thread_view(self, tid: str, tail: int = 0) -> dict:
+        """tail：只要最近的至少这么多条记录（在一轮的开头切开，不把一轮拦腰截断），earlier 报还有多少条没给。
+        手机上切换对话用：上千条记录的对话一次有好几 MB，经中转要一两秒，而打开时只看得到最后几轮。"""
         self._upgrade_agy(tid)
         with self.cond, self.store.lock:
-            return self._thread_view(tid)
+            view = self._thread_view(tid)
+        items, cut = view["items"], 0
+        if tail > 0 and len(items) > tail:
+            cut = len(items) - tail
+            while cut > 0 and not (items[cut]["kind"] == "user" and not items[cut]["data"].get("steer")):
+                cut -= 1
+        view["items"], view["earlier"] = items[cut:], cut
+        return view
 
     def _thread_view(self, tid):
         t = self.store.thread(tid)

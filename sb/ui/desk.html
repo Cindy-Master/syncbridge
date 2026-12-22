@@ -94,7 +94,9 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 #b-details[aria-expanded="true"]{background:var(--sel);color:var(--text)}
 @media (max-width:1050px){#t-native{display:none}}
 #conversation{position:relative;flex:1;min-height:0}
-#msgs{height:100%;overflow:auto}
+#msgs{height:100%;overflow:auto;overscroll-behavior:contain}
+.col.switching{opacity:.35;transition:opacity .12s}
+.earlier{display:block;width:100%;margin:0 0 14px;padding:10px;border:1px dashed var(--line);border-radius:10px;background:none;color:var(--sub);font-size:13px;cursor:pointer}
 /* 给卡片留出右侧空间。输入框两边各有 24px 内边距，屏幕再宽时逐渐回到居中。 */
 /* 宽度跨过断点时，同一次布局就要留好位置，不能等 resize 回调再移动输入框里的按钮。 */
 @media (min-width:1200px){
@@ -310,7 +312,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 :root[data-theme="light"] #diff-body .added{background:#d5f7de}
 :root[data-theme="light"] #diff-body .deleted{background:#ffe0e3}
 .files .fr{display:flex;gap:8px;align-items:center;padding:4px 14px;border-top:1px solid var(--line);font-family:var(--mono);font-size:12.5px}
-.files .fr .dir{color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.files .fr .dir{color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 0;min-width:0}
+.files .fr>span:not([class]){flex:0 1 auto;max-width:74%;overflow-wrap:anywhere}
 .acts{display:flex;gap:2px;margin:0 0 0 -7px}
 .acts button{padding:3px 6px}
 
@@ -1240,9 +1243,20 @@ async function refreshRepo(){
 async function openThread(id, refresh = false){
   const gen = stopPoll();
   if (!refresh){ document.body.classList.remove("nav"); showPage("", true); }
-  const v = await api(`/api/desk/thread?id=${encodeURIComponent(id)}`);
+  // 点下去马上有反应：标题先换成要去的那个，原来的内容变淡，数据到了再换上
+  const going = !refresh && id !== cur?.id ? threads.find(t => t.id === id) : null;
+  if (going){ $("t-title").textContent = going.title || "（未命名）"; $("col").classList.add("switching"); }
+  let v;
+  // 手机上先只取最近的一段：上千条记录的对话一次有好几 MB。翻到头、查找、开右栏时再把前面的取来
+  const part = TAIL && !(refresh && id === cur?.id && !missing) ? "&tail=" + TAIL : "";
+  try { v = await api(`/api/desk/thread?id=${encodeURIComponent(id)}` + part); }
+  catch (e){
+    if (going && gen === pollGen){ $("col").classList.remove("switching"); $("t-title").textContent = cur?.title || "（未命名）"; }
+    throw e;
+  }
   if (gen !== pollGen) return;
   cur = v.thread; items = new Map(v.items.map(i => [i.id, i])); seq = v.seq; running = v.running;
+  missing = v.earlier || 0; loadedFrom = missing ? v.items[0]?.ordinal || 0 : 0; loadingAll = null;
   approvals = new Map(v.approvals.map(a => [a.id, a])); queue = v.queue || []; background = v.background || [];
   markSeen();
   $("top").hidden = $("cwrap").hidden = !!page;
@@ -2461,6 +2475,8 @@ function setPanel(open, source = pane, jump){
   layoutPanel();
   if (!panel.hidden) loadPanel(source, jump);
   else clearPanel();
+  // 右栏里按轮次看改动要用到全部记录：手机上没取全的这时补上
+  if (open && missing) loadAll().then(() => { if (!panel.hidden) loadPanel(pane); }, () => {});
 }
 function resetPanel(){
   clearPanel();
@@ -3237,8 +3253,9 @@ const findChanges = new MutationObserver(() => {
   if (!findFrame) findFrame = requestAnimationFrame(() => { findFrame = 0; scanMatches(false); });
 });
 function openFind(){
+  if (missing){ loadAll().then(openFind, e => toast(e.message)); return; }      // 查找要翻全部记录
   if (findBar.hidden){
-    findTop = $("msgs").scrollTop;
+    findTop = $("msgs").scrollHeight - $("msgs").scrollTop;    // 记离底部多远：查找时会把更早的几轮也画出来
     findBar.hidden = false;
     renderAll(true);
     findChanges.observe($("col"), {childList:true, subtree:true, characterData:true});
@@ -3256,7 +3273,7 @@ function closeFind(){
   CSS.highlights.delete("thread-current");
   CSS.highlights.delete("thread-hits");
   renderAll(true);
-  $("msgs").scrollTop = findTop;
+  $("msgs").scrollTop = $("msgs").scrollHeight - findTop;
 }
 function scanMatches(reset){
   const needle = findQuery.value;
@@ -3328,6 +3345,42 @@ document.addEventListener("keydown", e => {
 // 正拖着选一段文字就先不画（选完再补）；你展开或收起过的工具、子代理卡片和里面的每一步照旧；
 // 提问框、计划卡片、确认卡片原样留着（选了的选项、写了一半的意见、输入框里的光标都不动）。
 let renderPending = false, lastView = "";
+// ---------- 跟着最新内容走，还是停在你正看的地方 ----------
+// 以前是每来一批事件前问一次「现在在不在底部」，等处理完再滚到底：处理要花时间，这期间你已经往上翻了，
+// 还是会被拽回最下面；手指还按在屏幕上时去动滚动位置，画面就会回弹。现在记一个「跟着最新」的标记：
+// 你往上翻就不跟了，翻回底部再接着跟；手指按着、还在滑的时候不动滚动位置，整页重画也等你停手。
+let follow = true, lastTop = 0, touching = false, scrolledAt = 0, stickFrame = 0, repaintTimer = 0;
+const userBusy = () => touching || performance.now() - scrolledAt < 160;
+function stickSoon(){
+  if (!follow || stickFrame) return;
+  // 等到下一帧：浏览器会先把这期间你滑动的结果告诉页面，再决定要不要滚到底
+  stickFrame = requestAnimationFrame(() => {
+    stickFrame = 0;
+    const b = $("msgs");
+    if (follow && !touching && b.scrollHeight - b.scrollTop - b.clientHeight > 1) b.scrollTop = b.scrollHeight;
+  });
+}
+// 后台事件要整页重画时用它：你正滑着、按着、选着字，就等你停下来再画
+function repaintSoon(){
+  if (!userBusy() && !selectingIn($("col"))){ clearTimeout(repaintTimer); repaintTimer = 0; renderAll(true); return; }
+  renderPending = true;
+  if (!repaintTimer) repaintTimer = setTimeout(() => { repaintTimer = 0; if (renderPending) repaintSoon(); }, 200);
+}
+// 你正往下翻看的命令输出翻到了哪：滚动时记下来，重画后放回去。
+// 不能在重画时挨个去问每条输出「你滚到哪了」：折叠着的内容每问一次浏览器就要重新排一遍版，
+// 上千条记录的对话在手机上一次重画要十几秒（2026-12-22 真机实测）。
+const outputAt = new Map();
+document.addEventListener("scroll", e => {
+  const pre = e.target, id = pre?.tagName === "PRE" ? pre.parentElement?.dataset?.id : null;
+  if (!id || !pre.closest("#col")) return;
+  if (pre.scrollTop > 0) outputAt.set(id, pre.scrollTop); else outputAt.delete(id);
+}, {capture: true, passive: true});
+function restoreOutputs(root){
+  for (const [id, at] of outputAt){
+    const pre = root?.querySelector(`details[open][data-id="${id}"] > pre`);
+    if (pre) pre.scrollTop = at;
+  }
+}
 function selectingIn(el){
   const s = getSelection();
   return !!s && !s.isCollapsed && s.rangeCount > 0 && !!el && el.contains(s.getRangeAt(0).commonAncestorContainer);
@@ -3335,19 +3388,89 @@ function selectingIn(el){
 document.addEventListener("selectionchange", () => {
   if (renderPending && !selectingIn($("col"))){ renderPending = false; renderAll(true); }
 });
+// ---------- 只画最近的若干轮 ----------
+// 上千条记录的对话整个画出来有两万多个节点：手机上重画一次要好几秒，滑动也跟着卡。
+// 所以只画最近的几轮，往上翻到头（或点顶上那一行）再接着画更早的；查找、跳到引用处时全部画出来。
+const TURNS_FIRST = 8, TURNS_MORE = 10, ITEMS_AT_ONCE = 150;
+// 从第 end 轮往前数，一次画多少轮：最多 limit 轮，条数够 ITEMS_AT_ONCE 就停（有的一轮就有上百条），至少一轮
+function windowStart(turns, end, limit){
+  let from = end, count = 0;
+  while (from > 0 && end - from < limit && (from === end || count < ITEMS_AT_ONCE)) count += turns[--from].items.length + 1;
+  return from;
+}
+// firstShown：画出来的第一轮从哪条记录开始（0 = 全部画了，-1 = 这个对话还没定）。按记录的序号记，
+// 不按「最后几轮」算：后面再来新的一轮时，你正看着的那几轮不会被悄悄收走。
+let shownFor = "", firstShown = -1, hiddenTurns = [];
+// 手机上打开对话时没取回来的更早的记录：missing 条，取回来的从序号 loadedFrom 开始
+let TAIL = window.SBNative ? 200 : 0;
+let missing = 0, loadedFrom = 0, loadingAll = null;
+function loadAll(){
+  if (!missing) return Promise.resolve();
+  const id = cur.id, gen = pollGen;
+  return loadingAll ||= api(`/api/desk/thread?id=${encodeURIComponent(id)}`).then(v => {
+    if (gen !== pollGen || cur?.id !== id || !missing) return;
+    // 只补上原来没有的那些：已经在手上的可能刚被实时消息更新过，比这份还新
+    const older = v.items.filter(i => i.ordinal < loadedFrom && !items.has(i.id));
+    items = new Map([...older, ...items.values()].map(i => [i.id, i]));
+    missing = 0; loadedFrom = 0;
+    renderAll(true);
+  }).finally(() => { loadingAll = null; });
+}
+function turnNodes(t, live, mode, openCards){
+  const out = [];
+  if (t.user) out.push(node(t.user));
+  const p = mode === "zen" ? null : plan(t, live), open = !!p && expanded.has(t.user.id), tk = lastAi(t);
+  if (p && !p.hidden) out.push(foldRow(t.user.id, p, false));
+  let seenAi = false;
+  t.items.forEach((i, k) => {
+    if (p && i.id === p.first) out.push(foldRow(t.user.id, p, open));
+    if (p && !open && !p.keep.has(i.id)) return;
+    const el = node(i, i.kind === "assistant" && !seenAi);
+    if (i.steps && openCards.has(i.id)) el.open = true;
+    else if (i.steps && !findBar.hidden){ el.dataset.findOpen = ""; el.open = true; }
+    out.push(el);
+    if (i.kind === "assistant") seenAi = true;
+    if (!live && k === tk && (i.text || "").trim()) out.push(h("div", {class: "acts"},
+      h("button", {class: "ghost", title: "复制这段回复", "data-copy": i.id, onclick: () => copy(i.text)}, ICON.copy()),
+      cur.kind || i.steps ? null : h("button", {class: "ghost", title: "从这条回答分叉出一个新对话（原对话不动）", "data-fork": i.id, onclick: e => forkFrom(i.id, e.currentTarget)}, ICON.fork())));
+  });
+  if (!live && mode !== "zen"){ const fc = filesCard(t.items.flatMap(i => i.steps || [i]), t.user); if (fc) out.push(fc); }
+  if (live) out.push(liveRow(t.user));
+  return out;
+}
+const turnStart = t => t ? (t.user ?? t.items[0])?.ordinal || 0 : 0;
+function earlierRow(){
+  return h("button", {id: "earlier", class: "earlier", onclick: () => showEarlier()},
+    hiddenTurns.length ? "更早的 " + hiddenTurns.length + " 轮 · 往上翻或点这里接着看" : "更早的 " + missing + " 条记录 · 往上翻或点这里取来");
+}
+// 把更早的几轮接在上面：只添新的，已经画出来的不动，眼前看到的内容位置不变
+function showEarlier(all){
+  const row = $("earlier");
+  if (row && !hiddenTurns.length && missing){      // 手上的都画完了，更早的还在电脑上：取来再接
+    if (!loadingAll){ row.textContent = "正在取更早的记录…"; loadAll().then(() => showEarlier(all), e => { toast(e.message); renderAll(true); }); }
+    return;
+  }
+  if (!row || !hiddenTurns.length) return;
+  const box = $("msgs"), before = box.scrollHeight, at = box.scrollTop;
+  const add = hiddenTurns.splice(all ? 0 : windowStart(hiddenTurns, hiddenTurns.length, TURNS_MORE));
+  firstShown = hiddenTurns.length ? turnStart(add[0]) : 0;
+  const mode = findBar.hidden ? prefs.tools : "line", none = new Set();
+  row.after(...add.flatMap(t => turnNodes(t, false, mode, none)));
+  if (hiddenTurns.length || missing) row.textContent = earlierRow().textContent; else row.remove();
+  box.scrollTop = at + box.scrollHeight - before;
+}
 function renderAll(keepScroll){
   if (keepScroll && selectingIn($("col"))){ renderPending = true; updateRunning(); return; }
   renderPending = false;
-  const box = $("msgs"), stick = !keepScroll || nearBottom(), top = box.scrollTop;
+  const box = $("msgs"), stick = !keepScroll || follow, top = box.scrollTop;
   const col = $("col");
   const wasOpen = new Map([...col.querySelectorAll("details:not([data-find-open])")]
     .map(el => [el.dataset.id || el.dataset.card, el.open]).filter(([key]) => key));
-  // 你正往下翻看的某条命令输出，重画后还停在原来的位置
-  const scrolled = [...col.querySelectorAll("details[data-id] > pre")].filter(el => el.scrollTop > 0)
-    .map(el => [el.parentElement.dataset.id, el.scrollTop]);
   const view = (findBar.hidden ? prefs.tools : "line") + "|" + (cur?.id || "");
   const sameView = view === lastView;     // 换了显示方式（比如改成全部展开）或换了对话，就按新的来，不套旧的
   lastView = view;
+  if (!sameView) outputAt.clear();
+  if (shownFor !== (cur?.id || "")){ shownFor = cur?.id || ""; firstShown = -1; }
   const restoreOpen = el => {
     const key = el.dataset.id || el.dataset.card;
     if (sameView && key && wasOpen.has(key) && el.dataset.findOpen === undefined) el.open = wasOpen.get(key);
@@ -3357,27 +3480,13 @@ function renderAll(keepScroll){
   const mode = findBar.hidden ? prefs.tools : "line";
   const turns = turnsOf(agentCards(visibleItems(list, running, mode)));
   const openCards = new Set([...$("col").querySelectorAll(".subagent[open]:not([data-find-open])")].map(el => el.dataset.card));
-  turns.forEach((t, n) => {
-    const live = !!running && n === turns.length - 1;
-    if (t.user) out.push(node(t.user));
-    const p = mode === "zen" ? null : plan(t, live), open = !!p && expanded.has(t.user.id), tk = lastAi(t);
-    if (p && !p.hidden) out.push(foldRow(t.user.id, p, false));
-    let seenAi = false;
-    t.items.forEach((i, k) => {
-      if (p && i.id === p.first) out.push(foldRow(t.user.id, p, open));
-      if (p && !open && !p.keep.has(i.id)) return;
-      const el = node(i, i.kind === "assistant" && !seenAi);
-      if (i.steps && openCards.has(i.id)) el.open = true;
-      else if (i.steps && !findBar.hidden){ el.dataset.findOpen = ""; el.open = true; }
-      out.push(el);
-      if (i.kind === "assistant") seenAi = true;
-      if (!live && k === tk && (i.text || "").trim()) out.push(h("div", {class: "acts"},
-        h("button", {class: "ghost", title: "复制这段回复", "data-copy": i.id, onclick: () => copy(i.text)}, ICON.copy()),
-        cur.kind || i.steps ? null : h("button", {class: "ghost", title: "从这条回答分叉出一个新对话（原对话不动）", "data-fork": i.id, onclick: e => forkFrom(i.id, e.currentTarget)}, ICON.fork())));
-    });
-    if (!live && mode !== "zen"){ const fc = filesCard(t.items.flatMap(i => i.steps || [i]), t.user); if (fc) out.push(fc); }
-    if (live) out.push(liveRow(t.user));
-  });
+  if (!findBar.hidden) firstShown = 0;
+  let from = firstShown < 0 ? windowStart(turns, turns.length, TURNS_FIRST) : firstShown ? turns.findIndex(t => turnStart(t) >= firstShown) : 0;
+  if (from < 0) from = windowStart(turns, turns.length, TURNS_FIRST);     // 记着的那一轮没了（比如被退回了）
+  hiddenTurns = turns.slice(0, from);
+  firstShown = from || missing ? turnStart(turns[from]) : 0;
+  if (from || missing) out.push(earlierRow());
+  for (let n = from; n < turns.length; n++) out.push(...turnNodes(turns[n], !!running && n === turns.length - 1, mode, openCards));
   const qb = queueBox(); if (qb) out.push(qb);
   for (const el of out){
     if (el.tagName === "DETAILS") restoreOpen(el);
@@ -3388,11 +3497,11 @@ function renderAll(keepScroll){
   const kept = new Set([...col.children].map(el => el.dataset.ask));
   col.prepend(...(out.length ? out : [h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"), "中途可以随时在输入框右下角换工具。")]));
   for (const a of approvals.values()) if (!kept.has(a.id)) col.append(askNode(a));
-  if (sameView) for (const [id, at] of scrolled){
-    const pre = [...col.querySelectorAll("details[data-id] > pre")].find(el => el.parentElement.dataset.id === id);
-    if (pre) pre.scrollTop = at;
-  }
-  updateRunning(); box.scrollTop = stick ? box.scrollHeight : top;
+  col.classList.remove("switching");
+  restoreOutputs(col);
+  updateRunning();
+  if (stick){ follow = true; box.scrollTop = box.scrollHeight; } else box.scrollTop = top;
+  lastTop = box.scrollTop;
 }
 function queueBox(){
   if (!queue.length) return null;
@@ -3428,30 +3537,31 @@ function firstAiInTurn(i){
   return ![...items.values()].some(x => !x.data?.subagent && x.kind === "assistant" && x.ordinal > start && x.ordinal < i.ordinal);
 }
 function upsert(i){
+  if (missing && i.ordinal < loadedFrom) return;      // 更早的还没取来：取的时候拿到的就是最新的
   const previous = items.get(i.id);
   items.set(i.id, i);
   const filtering = findBar.hidden && !["line","expanded"].includes(prefs.tools);
   // 不可见的命令也会连续报输出。留在 items 里供查找用，无需反复重排整段历史。
+  if (firstShown > 0 && i.ordinal < firstShown) return;     // 在还没画出来的更早那几轮里：翻到时按最新的数据画
   if (filtering && hideTool(i, prefs.tools)){
-    if (previous && !hideTool(previous, prefs.tools)) renderAll(true);
+    if (previous && !hideTool(previous, prefs.tools)) repaintSoon();
     return;
   }
   if (i.data?.new_session || (filtering && prefs.tools === "zen")){
-    renderAll(true);
+    repaintSoon();
     return;
   }
   if ((i.data?.subagent || previous?.data?.subagent) &&
       (previous?.data?.subagent?.id !== i.data?.subagent?.id || previous?.provider !== i.provider)){
-    renderAll(true);
+    repaintSoon();
     return;
   }
   const old = $("col").querySelector(`[data-id="${i.id}"]`);
   if (old && selectingIn(old)){ renderPending = true; return; }     // 正选着这一条里的字：选完再换
   const n = node(i, !i.data?.subagent && i.kind === "assistant" && firstAiInTurn(i), !!i.data?.subagent);
   if (old && old.tagName === "DETAILS" && n.tagName === "DETAILS") n.open = old.open;    // 你展开或收起过的照旧
-  const readAt = old?.querySelector?.(":scope > pre")?.scrollTop || 0;
   if (old) old.replaceWith(n); else { $("col").querySelector(".empty")?.remove(); $("col").insertBefore(n, $("col").querySelector("#live, [data-ask]")); }
-  if (readAt){ const pre = n.querySelector?.(":scope > pre"); if (pre) pre.scrollTop = readAt; }      // 正往下翻看的输出不跳回开头
+  if (outputAt.has(i.id)) restoreOutputs(n.parentElement);      // 正往下翻看的输出不跳回开头
 }
 const dirty = new Set(); let raf = 0;   // 流式文字：一帧最多重排一次
 function paintLater(id){
@@ -3517,7 +3627,6 @@ async function poll(gen){
       if (pollController === controller) pollController = null;
     }
     if (gen !== pollGen) return;
-    const stick = nearBottom();
     for (const e of r.events){
       seq = Math.max(seq, e.seq);
       const d = e.data;
@@ -3564,7 +3673,7 @@ async function poll(gen){
           refreshRepo();
           if (!panel.hidden && pane.kind === "turn") loadPanel({kind:"turn"});
         }
-        markSeen(); loadThreads(); renderAll(true);
+        markSeen(); loadThreads(); repaintSoon();
       }
     }
     if (r.events.some(e => e.type === "children")){
@@ -3574,7 +3683,7 @@ async function poll(gen){
     if (!r.events.length) seq = Math.max(seq, r.seq);
     running = r.running ? (running || {provider: sel.provider}) : (r.events.some(e => e.type === "turn") ? running : null);
     updateRunning();
-    if (stick) $("msgs").scrollTop = $("msgs").scrollHeight;
+    stickSoon();
   }
 }
 
@@ -3930,7 +4039,17 @@ document.addEventListener("mouseup", e => {
   };
 });
 document.addEventListener("selectionchange", () => { if (getSelection().isCollapsed) cite.hidden = true; });
-$("msgs").addEventListener("scroll", () => { cite.hidden = true; });
+$("msgs").addEventListener("scroll", () => {
+  const b = $("msgs");
+  if (nearBottom()) follow = true; else if (b.scrollTop < lastTop - 1) follow = false;
+  lastTop = b.scrollTop; scrolledAt = performance.now();
+  if (!cite.hidden) cite.hidden = true;
+  if ((hiddenTurns.length || missing) && b.scrollTop < 900) showEarlier();      // 快翻到头了：把更早的几轮接上
+}, {passive: true});
+for (const type of ["touchstart", "touchend", "touchcancel"]) $("msgs").addEventListener(type, e => {
+  touching = type === "touchstart" || e.touches.length > 0;
+  if (!touching){ scrolledAt = performance.now(); stickSoon(); }
+}, {passive: true});
 async function jumpToQuote(q){
   if (q.thread !== cur?.id){
     try { await openThread(q.thread); } catch { return toast("找不到原来的对话"); }
@@ -3938,9 +4057,10 @@ async function jumpToQuote(q){
   }
   if (q.side){ setPanel(true, {kind:"side", id:q.side, focus:q.id}); return; }
   const find = () => $("col").querySelector(`[data-id="${CSS.escape(q.id)}"] .row.ai .bub`);
+  if (!find() && missing) await loadAll();
   if (!find()){   // 引用的过程说明可能已经收起来了
     const turn = turnsOf([...items.values()].sort((a,b) => a.ordinal - b.ordinal)).find(t => t.items.some(i => i.id === q.id));
-    if (turn?.user){ expanded.add(turn.user.id); renderAll(true); }
+    if (turn?.user){ expanded.add(turn.user.id); firstShown = 0; renderAll(true); }
   }
   const b = find();
   if (!b) return toast("找不到原来的回复");

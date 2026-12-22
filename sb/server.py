@@ -763,7 +763,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     return self._json({"threads": app.desk.store.search(q.get("q", [""])[0])})
                 if u.path == "/api/desk/thread":
                     try:
-                        return self._json(app.desk.thread_view(q.get("id", [""])[0]))
+                        tail = q.get("tail", ["0"])[0]
+                        return self._json(app.desk.thread_view(q.get("id", [""])[0], int(tail) if tail.isdigit() else 0))
                     except KeyError:
                         return self._json({"error": "没有这个对话"}, 404)
                 if u.path == "/api/desk/events":
