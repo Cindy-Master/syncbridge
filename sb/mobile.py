@@ -626,10 +626,17 @@ class Mobile:
 
     # ---------- 通知 ----------
     def _watch(self):
-        """有手机要通知时，每两秒看一眼哪些对话要确认、哪些刚做完。"""
+        """每两秒：绑定码到期就让中转不再认它（手机那边会得到明确的「过期」）；
+        有手机要通知时，看哪些对话要确认、哪些刚做完。"""
         before = None
         while not self._closed:
             time.sleep(2)
+            with self.lock:
+                expired = bool(self.pending) and time.time() > self.pending["until"]
+                if expired:
+                    self._forget_pending()
+            if expired:
+                self._register(quiet=True)
             with self.lock:
                 peers = [p for p in self.peers.values() if p.active and p.notify and not p.closed]
             desk = self._desk()

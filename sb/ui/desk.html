@@ -417,7 +417,7 @@ dialog h3{margin:0 0 12px;font-size:16px}
   .col{padding:12px 14px 24px} .cwrap{padding-inline:8px !important}
   .row.me .bub{max-width:90%}
   #text,input,select,textarea{font-size:16px !important}
-  .th{padding:11px 12px} .foot button.ghost{padding:10px 8px} #panel header button,#settings-nav button{padding:9px 9px}
+  .kbd{display:none} .th{padding:11px 12px} .foot button.ghost{padding:10px 8px} #panel header button,#settings-nav button{padding:9px 9px}
   .composer .bar{flex-wrap:wrap} .composer .menu{left:0 !important;right:0 !important;max-width:none}
   #b-model{max-width:44vw;overflow:hidden;white-space:nowrap}
   #panel{inset:0;width:auto !important;min-width:0;max-width:none;border:none;box-shadow:none} #grip{display:none}
@@ -3319,6 +3319,7 @@ function updateRunning(){
   if (running){
     const same = running.provider === sel.provider, def = prefs.follow;
     $("hint").textContent = !same ? `${NAMES[running.provider] || ""} 正在处理… 换了工具的消息会排队，等这一轮做完再发`
+      : window.sbMobile ? `${NAMES[running.provider] || ""} 正在处理… 再发的消息会${def === "steer" ? "插进这一轮" : "排队"}`
       : `${NAMES[running.provider] || ""} 正在处理… ${sendKeys()[0]} ${def === "steer" ? "插话" : "排队"} · ${sendKeys()[1]} ${def === "steer" ? "排队" : "插话"}`;
     $("send").title = same && def === "steer" ? "插进这一轮" : "排队";
   } else {
@@ -3486,7 +3487,7 @@ function askRewind(item){
     });
   }
 }
-const originalPlaceholder = () => "要做什么？可以拖文件进来、粘贴截图；" +
+const originalPlaceholder = () => window.sbMobile ? "要做什么？点回形针可以加图片和文件" : "要做什么？可以拖文件进来、粘贴截图；" +
   (prefs.sendKey === "ctrl" ? "Ctrl+Enter 发送，Enter 换行" : "Enter 发送，Shift+Enter 换行");
 let suggestion = "", suggestionTimer, suggestionVersion = 0, suggestionsOn = true;
 function hideSuggestion(){
@@ -4094,8 +4095,8 @@ setInterval(() => { if (threads.length) renderList(); }, 60000);   // 「几分�
   await loadThreads();
   const want = new URLSearchParams(location.search).get("thread");
   if (want) await openThread(want); else if (threads[0]) await openThread(threads[0].id);
-  if (phone.matches && !want) document.body.classList.add("nav");
   showPage(pageFromHash());
+  if (phone.matches && !want && !page) document.body.classList.add("nav");   // 手机上先看对话列表
 })();
 </script>
 </body>

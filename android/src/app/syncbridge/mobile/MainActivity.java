@@ -95,6 +95,12 @@ public class MainActivity extends Activity implements Hub.Watcher {
         banner.setTextSize(14);
         int pad = dp(10);
         banner.setPadding(pad, pad, pad, pad);
+        banner.setOnClickListener(new View.OnClickListener() {      // 连不上时页面出不来，从这里也能进手机设置、解除绑定
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+            }
+        });
         root.addView(banner, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         lock = new LinearLayout(this);
         lock.setOrientation(LinearLayout.VERTICAL);
@@ -186,7 +192,7 @@ public class MainActivity extends Activity implements Hub.Watcher {
         String text = state == Link.ONLINE ? null : state == Link.PC_OFFLINE ? "电脑上的同桥没在运行，或者没打开手机端"
                 : state == Link.ERROR ? "连不上服务器，正在重试…" : "正在连接电脑…";
         banner.setVisibility(text == null ? View.GONE : View.VISIBLE);
-        if (text != null) banner.setText(text);
+        if (text != null) banner.setText(text + "\n点这里打开手机设置");
         if (state == Link.ONLINE && (!loaded || reload)) {
             loaded = true;
             reload = false;
