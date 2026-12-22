@@ -1871,8 +1871,77 @@ def _codex_sample(rpc, thread, turn, receive):
         pass  # 旧版、已开始下一轮、服务关闭或无额度时均不影响已完成的回复。
 
 
+_CODEX_KEEPS_WORK = ("Codex 后台还有命令或子代理在跑。这次换了思考等级，或者 Codex 更新了、改了程序位置，要重新加载会话才生效，"
+                     "会把它们一起停掉。想等它们做完，就稍后再发；确定要停掉，把这条消息再发一次。这条消息已经留在对话里。")
+_CODEX_REQUEST_WAIT = 60    # 两轮之间来的审批：请对话台开一轮来接，最多等这么久
+_CODEX_WAKE_WAIT = 10       # 请对话台开了一轮之后，等它来接多久再问一次
+_CODEX_START_WAIT = 10      # 点停止时这一轮还没开始：等它开始再中断。T3 Code 是十秒
+_CODEX_BUFFER = 2000        # 两轮之间最多先记下多少条通知
+# 两轮之间到了这几种条目，就是它自己又在干活，或者后台的活有了结果
+_CODEX_SHOWN = frozenset({"agentMessage", "commandExecution", "mcpToolCall", "fileChange"})
+_CODEX_KEPT = frozenset({"turn/started", "turn/completed", "error", "thread/tokenUsage/updated", "thread/compacted",
+                         "item/started", "item/completed", "item/agentMessage/delta",
+                         "item/commandExecution/outputDelta"})
+_CODEX_DELTAS = ("item/agentMessage/delta", "item/commandExecution/outputDelta")
+
+
+def _alive(rpc) -> bool:
+    alive = getattr(rpc, "alive", None)
+    return rpc is not None and bool(alive() if callable(alive) else True)
+
+
+def _cancelled(sink) -> bool:
+    cancelled = getattr(sink, "cancelled", None)
+    return isinstance(cancelled, threading.Event) and cancelled.is_set()
+
+
+def _codex_terminals(rpc, thread):
+    """这个会话里还活着的后台终端的进程编号（thread/backgroundTerminals/list）。
+    查不了返回 None：旧版 Codex 没有这个方法。"""
+    live, params = set(), {"threadId": thread}
+    try:
+        for _ in range(50):
+            page = rpc.call("thread/backgroundTerminals/list", params, timeout=10) or {}
+            live.update(t.get("processId") for t in page.get("data") or [] if isinstance(t, dict))
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return live
+            params = {"threadId": thread, "cursor": cursor}
+    except _RpcError as exc:
+        if exc.code == -32600 and "thread not found" in str(exc).lower():
+            return set()    # 会话已经卸载，后台终端跟着没了（T3 Code 也这样算）
+    except Exception:
+        pass
+    return None
+
+
+class _CodexThread:
+    """一个对话在 Codex 本机服务里的登记。
+
+    照 T3 Code 的做法（CodexAdapterV2.ts 的 settledTurns、runningCommandItemsByTurn、subagentThreads）：一轮结束不
+    把对话忘掉。后台终端、子代理都活在本机服务的进程里，一轮结束后还会接着干、接着报；这里记着哪些还在跑，
+    两轮之间到的通知先存着，等对话台开一轮来接。"""
+
+    def __init__(self, native, rpc):
+        self.native, self.rpc = native, rpc
+        self.app_thread = self.desk = None
+        self.agents = {}        # 子代理的会话编号 → 名字。各轮共用，上一轮开的子代理这一轮还认得
+        self.turns = {}         # 正在跑的轮次：会话编号（自己的或子代理的）→ 轮次编号
+        self.commands = {}      # 开始了还没结束的命令：条目编号 → (会话编号, 终端的进程编号, 轮次编号)
+        self.pending = []       # 两轮之间到的通知：[会话编号, 是不是子代理的, 方法, 参数]
+        self.wanted = False     # 它自己又开始干活了：要请对话台开一轮来接
+        self.orphan = False     # 没有人接：到的通知不要了。下一轮开始时复位
+        self.asked = 0          # 请对话台开过几轮了还没人来接
+        self.requests = 0       # 正等用户回答的请求（审批等）
+        self.stopping = set()   # 用户点了停止的那些轮次。它们迟到的通知不再叫人来接（T3 Code：interruptingNativeTurns）
+        self.waker = None
+        self.attached = threading.Event()   # 这会儿有一轮接着
+
+
 class CodexAdapter(_RpcAdapter):
     session_effort = True  # 默认模型要等 thread/start 或 resume 返回才能确定。
+    keeps_process = True   # 两轮之间它自己接着干时，调度器开一轮来接（wake）
+    turn_marks_human = True    # 「再发一次就照办」只认用户本人：要调度器说明这条是不是本人发的
     name = "codex"
     MODES = [("default", "按你的 Codex 设置")] + [(k, _LABELS[k]) for k in _CODEX_MODES]
 
@@ -1890,6 +1959,12 @@ class CodexAdapter(_RpcAdapter):
         self._rpc_custom = ""   # 现在开着的 app-server 是不是用工具接入页指定的程序起的
         self._lock = threading.Lock()
         self._turns: dict[str, dict] = {}   # Codex 会话编号 → 当前这一轮的状态
+        self._runs: dict[str, dict] = {}    # 对话编号 → 当前这一轮的状态。这一轮一进来就有，停止靠它找
+        self._held: dict[str, _CodexThread] = {}    # Codex 会话编号 → 登记。一轮结束后还留着
+        self._hold = threading.RLock()      # 护着各个登记，以及「这条通知是先记下还是直接交」的判断
+        self._loose: dict[str, str] = {}    # 还不知道是谁的子代理就先开始了一轮：会话编号 → 轮次编号
+        self._refused: dict[str, tuple] = {}    # 对话编号 → (什么时候提醒过后台有活, 当时的那组设置)
+        self._swap_ok = False               # 用户确认过了：后台有活也换进程
         self.commands_version = 0
 
     def commands(self):
@@ -1914,18 +1989,25 @@ class CodexAdapter(_RpcAdapter):
             raise RuntimeError("对话台正在关闭")
         return self.rpc()
 
+    def _stale(self, custom) -> bool:
+        """开着的进程该换了，这会儿也没有正在跑的一轮。调用方持有 _lock。"""
+        return _alive(self._rpc) and not self._turns and (_exe_gone(self._rpc) or custom != self._rpc_custom)
+
     def rpc(self) -> _Rpc:
         # 调用方仍可在 Desk 退出后显式重连归档会话，自己负责 close。
         explicit = self._shutdown
         with self._lock:
             custom = "" if self._exe_finder else tool_prefs.exe("codex")
-            if self._rpc is not None and self._rpc.alive() and not self._turns and (
-                    _exe_gone(self._rpc) or custom != self._rpc_custom):
+            if self._stale(custom):
                 # Codex 桌面版自动更新后会删掉旧版本目录，还开着的旧进程找不到它自带的组件
                 # （例如读文件用的 codex-code-mode-host.exe）。没有正在跑的一轮时换成现在安装的那份。
                 # 工具接入页里改了程序位置，也在空下来时换。
-                self._rpc.close()
-                self._rpc = None
+                # 后台终端和子代理都活在这个进程里，换掉就全停了：后台还有活时先不换
+                # （T3 Code：backgroundTasksEndWithProcess，有活不释放），用户确认过才换。
+                confirmed, self._swap_ok = self._swap_ok, False
+                if confirmed or not self._work():
+                    self._rpc.close()
+                    self._rpc = None
             if self._rpc is None or not self._rpc.alive():
                 exe = self._exe()
                 if not exe:
@@ -1939,6 +2021,9 @@ class CodexAdapter(_RpcAdapter):
                     raise
                 self._rpc = rpc
                 self._rpc_custom = custom
+                with self._hold:        # 旧进程里的登记作废
+                    self._held.clear()
+                    self._loose.clear()
                 self._rpc.on_notify = self._notify
                 self._rpc.on_request = self._request
             return self._rpc
@@ -1976,6 +2061,184 @@ class CodexAdapter(_RpcAdapter):
                 return st, _SubagentSink(st["sink"], tid, st["agents"][tid])
         return None, None
 
+    def _find(self, tid):
+        """这条通知归哪个对话：(登记, 正在接的这一轮, 是不是子代理的)。调用方持有 _hold。"""
+        st = self._turns.get(tid)
+        if st:
+            return st.get("held"), st, False
+        for st in list(self._turns.values()):
+            if tid in st.get("agents", {}):
+                return st.get("held"), st, True
+        held = self._held.get(tid)
+        if held is not None:
+            return held, None, False
+        for held in self._held.values():
+            if tid in held.agents:
+                return held, None, True
+        return None, None, False
+
+    def _keep(self, native, rpc, thread_id, sink):
+        with self._hold:
+            held = self._held.get(native)
+            if held is None or held.rpc is not rpc:
+                held = self._held[native] = _CodexThread(native, rpc)
+            held.app_thread, held.desk = thread_id, getattr(sink, "desk", None)
+            return held
+
+    def _track(self, held, tid, method, p, turn=None):
+        """不管这会儿有没有一轮在接，都记着哪些轮次在跑、哪些命令开始了还没结束（T3 Code：activeTurns、
+        runningCommandItemsByTurn）。判断后台有没有活、点停止时要用。调用方持有 _hold。"""
+        if method == "turn/started":
+            held.turns[tid] = (p.get("turn") or {}).get("id") or ""
+        elif method in ("turn/completed", "thread/closed"):
+            held.turns.pop(tid, None)
+            if method == "thread/closed":   # 会话卸载了，它的后台终端跟着没了
+                for item in [i for i, row in held.commands.items() if row[0] == tid]:
+                    del held.commands[item]
+        elif method in ("item/started", "item/completed"):
+            it = p.get("item") or {}
+            if it.get("type") == "commandExecution" and it.get("id"):
+                if method == "item/completed":
+                    held.commands.pop(it["id"], None)
+                elif it.get("status") not in ("completed", "failed", "declined"):
+                    pid = it.get("processId")
+                    held.commands[it["id"]] = (tid, pid if isinstance(pid, str) and pid else None,
+                                               p.get("turnId") or held.turns.get(tid) or turn)
+
+    def _joined(self, held, st, child):
+        """认下一个子代理：算在这一轮名下（点停止时一起停）；它先到的「一轮开始」补记上
+        （T3 Code：pendingSubagentTurns）。"""
+        with self._hold:
+            if st is not None:
+                st.setdefault("spawned", set()).add(child)
+            turn = self._loose.pop(child, None)
+            if held is not None and turn is not None:
+                held.turns[child] = turn
+                if st is None and not held.orphan:
+                    held.wanted = True
+                    self._stir(held)
+
+    def _buffer(self, held, tid, child, method, p):
+        """两轮之间到的通知：先记下。是它自己又开始干活了，就请对话台开一轮来接。调用方持有 _hold。"""
+        if held.orphan:
+            return
+        kind = (p.get("item") or {}).get("type") if method in ("item/started", "item/completed") else None
+        # 后台终端自己往外吐输出不算：它可能一直吐下去（比如开着的开发服务器），等它结束再说
+        stirs = (method in ("turn/started", "item/agentMessage/delta") or kind in _CODEX_SHOWN
+                 or (method == "item/commandExecution/outputDelta" and tid in held.turns))
+        # 子代理那边只有条目要显示；它的轮次开始、结束已经在 _track 里记了
+        if method in _CODEX_KEPT and (not child or method.startswith("item/")):
+            last = held.pending[-1] if held.pending else None
+            if (method in _CODEX_DELTAS and last and last[0] == tid and last[2] == method
+                    and last[3].get("itemId") == p.get("itemId")):
+                last[3]["delta"] = ((last[3].get("delta") or "") + (p.get("delta") or ""))[-200_000:]
+            else:
+                held.pending.append([tid, child, method, dict(p)])
+                if len(held.pending) > _CODEX_BUFFER:
+                    del held.pending[0]
+        if stirs:
+            held.wanted = True
+            self._stir(held)
+
+    def _stir(self, held):
+        """请对话台开一轮来接。问一次可能要等，不能占着读通知的线程。调用方持有 _hold。"""
+        if held.waker is None or not held.waker.is_alive():
+            held.waker = threading.Thread(target=self._wake, args=(held,), daemon=True, name="codex-wake")
+            held.waker.start()
+
+    def _wake(self, held):
+        while True:
+            with self._hold:
+                if (not held.wanted or held.orphan or self._shutdown or held.native in self._turns
+                        or self._held.get(held.native) is not held):
+                    held.waker = None
+                    return
+                asked = held.asked
+            wake = getattr(held.desk, "tool_resumed", None)
+            answer = None
+            if asked < 3 and callable(wake) and _alive(held.rpc):
+                try:
+                    answer = wake(held.app_thread, self.name)
+                except Exception:
+                    answer = None
+            with self._hold:
+                if answer is not True and answer is not False:
+                    # 这个对话归档了、换了工具，或者开了三次都没人来接：先记下的不要了。下一轮开始时复位。
+                    held.pending, held.wanted, held.orphan, held.waker = [], False, True, None
+                    return
+                if answer:
+                    held.asked += 1     # 开了一轮，等它来接
+            # 回 False 是上一轮还在收尾、或者正有一轮要开始：很快再问
+            held.attached.wait(_CODEX_WAKE_WAIT if answer else 1)
+
+    def _attach(self, held, st):
+        """把这一轮接到对话上：两轮之间先记下的通知按原来的次序先交给它，之后到的直接交。"""
+        with self._hold:
+            held.orphan, held.asked = False, 0
+        while True:
+            with self._hold:
+                if not held.pending:
+                    self._turns[held.native] = st
+                    held.wanted = False
+                    held.attached.set()
+                    return
+                batch, held.pending = held.pending, []
+            for tid, child, method, p in batch:
+                # 自己发消息的一轮只要条目：先记下的「一轮开始 / 结束」是前面那一轮的，不能算到这一轮头上
+                if st.get("wake") or method.startswith("item/"):
+                    try:
+                        self._apply(st, tid, child, method, p)
+                    except Exception:
+                        pass    # 和读线程一样：一条通知出错不耽误后面的
+
+    def _detach(self, held, st):
+        with self._hold:
+            if self._turns.get(held.native) is st:
+                del self._turns[held.native]
+                held.attached.clear()
+            if not st.get("wake"):
+                held.turns.pop(held.native, None)   # 这一轮完了（或者根本没发出去）
+            if not _alive(held.rpc) and self._held.get(held.native) is held:
+                del self._held[held.native]         # 进程没了，后台的活也跟着没了
+
+    def _busy(self, held) -> bool:
+        """这个对话后台还有没有活：子代理还在跑，或者有命令开始了还没结束（后台终端）。
+        T3 Code 的 hasPendingBackgroundWorkForThread 看的也是这两样。卸载会话、换进程都会把它们停掉。"""
+        if not _alive(held.rpc):
+            return False
+        with self._hold:
+            if any(thread != held.native for thread in held.turns):
+                return True
+            rows = dict(held.commands)
+        # Codex 有时不报命令结束（T3 Code 注明 openai/codex#53488）：后台终端还活着的才算。
+        for thread in {row[0] for row in rows.values()}:
+            live = _codex_terminals(held.rpc, thread)
+            if live is None:
+                continue    # 查不了：照登记的算
+            mine = {item: row for item, row in rows.items() if row[0] == thread}
+            spare = bool(live - {row[1] for row in mine.values()})  # 没人认的终端，可能是没报进程编号的那条命令的
+            with self._hold:
+                for item, row in mine.items():
+                    if (row[1] not in live) if row[1] else not spare:
+                        held.commands.pop(item, None)
+        with self._hold:
+            return bool(held.commands)
+
+    def _work(self) -> bool:
+        with self._hold:
+            held = list(self._held.values())
+        return any(self._busy(h) for h in held)
+
+    def _confirm(self, thread_id, key, human):
+        """后台有活时要卸载会话或换进程：第一次先说清楚，用户本人用同一组设置再发一次才照办。"""
+        last = self._refused.get(thread_id)
+        if human and last and last[1] == key and time.monotonic() - last[0] <= _KEEP_CONFIRM:
+            del self._refused[thread_id]
+            return
+        if human:   # 别的对话发来的消息、子任务通知不算确认
+            self._refused[thread_id] = (time.monotonic(), key)
+        raise RuntimeError(_CODEX_KEEPS_WORK)
+
     def _notify(self, method, p):
         if method == "skills/changed":
             self.commands_version += 1
@@ -1986,16 +2249,38 @@ class CodexAdapter(_RpcAdapter):
             sub = source.get("subAgent") if isinstance(source, dict) else None
             spawn = sub.get("thread_spawn", {}) if isinstance(sub, dict) else {}
             parent = thread.get("parentThreadId") or spawn.get("parent_thread_id")
-            st, _ = self._route(parent)
-            if st and thread.get("id"):
-                st["agents"][thread["id"]] = (thread.get("agentNickname") or spawn.get("agent_nickname")
-                                              or thread.get("agentRole") or spawn.get("agent_role"))
+            with self._hold:
+                held, st, _ = self._find(parent)
+                if thread.get("id") and (st or held is not None):
+                    agents = st["agents"] if st else held.agents
+                    agents[thread["id"]] = (thread.get("agentNickname") or spawn.get("agent_nickname")
+                                            or thread.get("agentRole") or spawn.get("agent_role"))
+                    self._joined(held, st, thread["id"])
             return
-        st, sink = self._route(p.get("threadId"))
-        if not st:
-            return
+        tid = p.get("threadId")
+        with self._hold:
+            held, st, child = self._find(tid)
+            if held is not None:
+                self._track(held, tid, method, p, st.get("turn_id") if st and not child else None)
+            elif st is None and tid:
+                if method == "turn/started":
+                    self._loose[tid] = (p.get("turn") or {}).get("id") or ""
+                    while len(self._loose) > 256:
+                        del self._loose[next(iter(self._loose))]
+                elif method in ("turn/completed", "thread/closed"):
+                    self._loose.pop(tid, None)
+            if st is None:
+                # 一轮结束之后到的：后台子代理的后续输出、后台命令的结果、Codex 自己开的轮次
+                turn = p.get("turnId") or (p.get("turn") or {}).get("id")
+                if held is not None and turn not in held.stopping:
+                    self._buffer(held, tid, child, method, p)
+                return
+        self._apply(st, tid, child, method, p)
+
+    def _apply(self, st, tid, child, method, p):
+        """把一条通知交给正在接的这一轮。"""
+        sink = _SubagentSink(st["sink"], tid, st["agents"][tid]) if child else st["sink"]
         # 子线程的结束、错误和轮次编号不得改变主线程的生命周期。
-        child = sink is not st["sink"]
         if child and not method.startswith("item/"):
             return
         if method == "thread/tokenUsage/updated":
@@ -2012,10 +2297,12 @@ class CodexAdapter(_RpcAdapter):
                 target = it.get("agentThreadId")
                 if target and target not in self._turns and not st["agents"].get(target):
                     st["agents"][target] = (it.get("agentPath") or "").rsplit("/", 1)[-1]
+                    self._joined(st.get("held"), st, target)
             elif t == "collabAgentToolCall":
                 if it.get("tool") == "spawnAgent":
                     for target in it.get("receiverThreadIds") or []:
                         st["agents"].setdefault(target, None)
+                        self._joined(st.get("held"), st, target)
                 for target, state in (it.get("agentsStates") or {}).items():
                     # 有的版本只在父线程报告最终消息。等结束再补，避免与子线程推送重复。
                     if target in st["agents"] and state.get("message"):
@@ -2067,11 +2354,48 @@ class CodexAdapter(_RpcAdapter):
             if turn.get("status") == "failed" and not st.get("error"):
                 e = turn.get("error") or {}
                 st["error"] = (e.get("message") if isinstance(e, dict) else str(e)) or "这一轮失败了"
-            st["done"].set()
+            if st.get("wake"):
+                st["turn_id"] = None    # 它自己开的那一轮完了。来接的这一轮什么时候收，看还有没有别的在跑
+            else:
+                st["done"].set()
+
+    def _await_turn(self, tid):
+        """一轮结束之后来的请求（比如后台子代理要确认）：请对话台开一轮来接，等到有人接手。
+        没人接返回 (None, None)。"""
+        with self._hold:
+            held, st, _ = self._find(tid)
+            if held is None or st is not None:
+                return self._route(tid)
+            held.orphan, held.asked, held.wanted = False, 0, True
+            self._stir(held)
+        deadline = time.monotonic() + _CODEX_REQUEST_WAIT
+        while time.monotonic() < deadline:
+            held.attached.wait(0.1)
+            st, sink = self._route(tid)
+            if st:
+                return st, sink
+            with self._hold:
+                if held.orphan or self._shutdown or self._held.get(held.native) is not held:
+                    break
+        return None, None
 
     def _request(self, rid, method, p):
+        with self._hold:
+            held = self._find(p.get("threadId"))[0]
+            if held is not None:
+                held.requests += 1      # 等用户回答期间，来接的那一轮不能收
+        try:
+            self._answer(rid, method, p)
+        finally:
+            if held is not None:
+                with self._hold:
+                    held.requests -= 1
+
+    def _answer(self, rid, method, p):
         st, sink = self._route(p.get("threadId"))
         rpc = self._rpc
+        if not st and rpc is not None:
+            st, sink = self._await_turn(p.get("threadId"))
         if not st or rpc is None:
             if rpc:
                 rpc.respond(rid, error={"code": -32000, "message": "没有正在进行的对话"})
@@ -2135,9 +2459,68 @@ class CodexAdapter(_RpcAdapter):
 
     # ---------- 跑一轮 ----------
     def run_turn(self, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                 mcp=None, attachments=None, compact=False, effort="") -> dict:
-        rpc = self._desk_rpc()
+                 mcp=None, attachments=None, compact=False, effort="", human=True, wake=False) -> dict:
+        st = {"sink": sink, "done": threading.Event(), "error": None, "turn_id": None, "app_thread": thread_id,
+              "agents": {}, "summaries": {}, "replies": set(), "spawned": set(), "wake": wake}
+        self._runs[thread_id] = st      # 从这里起，点停止就找得到这一轮
+        try:
+            if wake:
+                return self._wake_turn(st, native_id, mode)
+            return self._send_turn(st, thread_id=thread_id, cwd=cwd, native_id=native_id, model=model, mode=mode,
+                                   history=history, tools_used=tools_used, user_text=user_text, sink=sink, mcp=mcp,
+                                   attachments=attachments, compact=compact, effort=effort, human=human)
+        finally:
+            if self._runs.get(thread_id) is st:
+                del self._runs[thread_id]
+
+    def _wake_turn(self, st, native_id, mode):
+        """调度器开来接的一轮（它自己又开始干活了）：不发消息，把两轮之间先记下的和接下来到的交给界面，
+        到它和它的子代理都停下来、也没有等着回答的请求为止。"""
+        with self._hold:
+            held = self._held.get(native_id)
+        if held is None or held.app_thread != st["app_thread"] or not _alive(held.rpc):
+            return {"native_id": native_id, "error": None}      # 要接的那个进程已经不在了，没有东西可接
         tier = normalize_mode(self.name, mode)
+        with self._hold:
+            st.update(held=held, agents=held.agents, rpc=held.rpc, turn_id=held.turns.get(native_id) or None,
+                      turn_params=_codex_permissions("ask" if tier == "plan" else tier)[1])
+        self._attach(held, st)
+        try:
+            while True:
+                with self._hold:
+                    stop_at = st.get("stop_at")
+                    if (not held.turns and not held.requests) or (stop_at is not None and time.monotonic() >= stop_at):
+                        self._detach(held, st)      # 和「插话另开一轮」不会交错
+                        break
+                if not _alive(held.rpc):
+                    if not st.get("stop"):
+                        st["error"] = "Codex 本机服务意外退出"
+                    break
+                time.sleep(_KEEP_POLL)
+        finally:
+            self._detach(held, st)
+        self._summaries(st)
+        return {"native_id": native_id, "error": st["error"]}
+
+    @staticmethod
+    def _summaries(st):
+        for agent, message in st["summaries"].items():
+            if agent not in st["replies"]:
+                _SubagentSink(st["sink"], agent, st["agents"][agent]).item("summary", "assistant", message)
+
+    def _send_turn(self, st, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
+                   mcp, attachments, compact, effort, human) -> dict:
+        tier = normalize_mode(self.name, mode)
+        custom = "" if self._exe_finder else tool_prefs.exe("codex")
+        # 「再发一次就照办」要对得上的那组设置
+        key = json.dumps([native_id or "", cwd, model or "", tier, effort or "", custom or ""], default=str)
+        with self._lock:
+            swap = self._stale(custom) and not self._swap_ok
+        if swap and self._work():
+            # Codex 更新了或改了程序位置，这一轮要换进程，后台的活会跟着停：先说清楚
+            self._confirm(thread_id, key, human)
+            self._swap_ok = True
+        rpc = self._desk_rpc()
         if tier == "plan":
             tier = "ask"
             sink.item("permission-mode", "notice", _NO_CODEX_PLAN)
@@ -2198,6 +2581,11 @@ class CodexAdapter(_RpcAdapter):
                 overrides = {**config, "model": active}
                 if effort:
                     overrides["model_reasoning_effort"] = effort
+                with self._hold:
+                    held = self._held.get(native_id)
+                if held is not None and held.rpc is rpc and self._busy(held):
+                    # 卸载会话会把它的后台终端一起停掉（T3 Code：后台有活的会话不卸载）
+                    self._confirm(thread_id, key, human)
                 try:
                     self._reload(rpc, {**params, "config": overrides})
                 except _RpcError as exc:
@@ -2209,10 +2597,15 @@ class CodexAdapter(_RpcAdapter):
         items = handoff.as_response_items(history, tools_used) if history else []
         if items:
             rpc.call("thread/inject_items", {"threadId": native_id, "items": items})
-        st = {"sink": sink, "done": threading.Event(), "error": None, "turn_id": None,
-              "app_thread": thread_id, "agents": {}, "summaries": {}, "replies": set()}
-        self._turns[native_id] = st
+        held = self._keep(native_id, rpc, thread_id, sink)
+        st.update(held=held, agents=held.agents, rpc=rpc)
+        self._attach(held, st)
         try:
+            if st.get("stop") or _cancelled(sink):
+                # 还没发出去就点了停止：这条不发了
+                st["skipped"] = True
+                st["done"].set()
+                return {"native_id": native_id, "error": None}
             if compact:
                 try:
                     rpc.call("thread/compact/start", {"threadId": native_id})
@@ -2240,10 +2633,8 @@ class CodexAdapter(_RpcAdapter):
                     st["error"] = "Codex 本机服务意外退出"
                     break
         finally:
-            self._turns.pop(native_id, None)
-        for agent, message in st["summaries"].items():
-            if agent not in st["replies"]:
-                _SubagentSink(sink, agent, st["agents"][agent]).item("summary", "assistant", message)
+            self._detach(held, st)
+        self._summaries(st)
         if suggest and st.get("completed") and not st["error"] and st["turn_id"]:
             threading.Thread(target=_codex_sample, args=(rpc, native_id, st["turn_id"], suggest), daemon=True).start()
         if compact and not st["error"]:
@@ -2255,21 +2646,102 @@ class CodexAdapter(_RpcAdapter):
     def steer(self, thread_id, text, attachments=None) -> bool:
         """往正在跑的这一轮里插话（Codex 的 turn/steer）。这一轮已经结束、或这种轮次不能插话时返回 False。"""
         for nid, st in list(self._turns.items()):
-            if st.get("app_thread") == thread_id and st.get("turn_id") and self._rpc:
+            rpc = st.get("rpc") or self._rpc
+            if st.get("app_thread") != thread_id or not rpc:
+                continue
+            if st.get("turn_id"):
                 try:
-                    self._rpc.call("turn/steer", {"threadId": nid, "expectedTurnId": st["turn_id"],
-                                                  "input": _codex_inputs(text, attachments)}, timeout=30)
+                    rpc.call("turn/steer", {"threadId": nid, "expectedTurnId": st["turn_id"],
+                                            "input": _codex_inputs(text, attachments)}, timeout=30)
                     return True
                 except Exception:
                     return False
+            held = st.get("held")
+            if st.get("wake") and held is not None:
+                # 来接后台子代理的这一轮里，Codex 自己并没有在跑：用户这时说话，就照常另开一轮，由这一轮接着
+                with self._hold:
+                    if self._turns.get(nid) is not st or st.get("stop") or nid in held.turns:
+                        return False
+                    held.turns[nid] = ""    # 先占着，免得回执到之前这一轮被当成「没事了」收掉
+                try:
+                    r = rpc.call("turn/start", {"threadId": nid, "input": _codex_inputs(text, attachments),
+                                                **st.get("turn_params", {})}, timeout=30) or {}
+                except Exception:
+                    with self._hold:
+                        if held.turns.get(nid) == "":
+                            del held.turns[nid]
+                    return False
+                with self._hold:
+                    if nid in held.turns:
+                        st["turn_id"] = (r.get("turn") or {}).get("id") or st.get("turn_id")
+                return True
         return False
 
+    def _terminate(self, held, rpc, thread, pid):
+        """结束一个后台终端（thread/backgroundTerminals/terminate）。旧版 Codex 没有这个方法、会话已经卸载、
+        进程已经退出，都不用再管：停止本身已经送到了。"""
+        try:
+            result = rpc.call("thread/backgroundTerminals/terminate", {"threadId": thread, "processId": pid},
+                              timeout=10)
+        except Exception:
+            return
+        if isinstance(result, dict) and result.get("terminated") is True:
+            with self._hold:
+                for item, row in list(held.commands.items()):
+                    if row[0] == thread and row[1] == pid:
+                        del held.commands[item]
+
     def interrupt(self, thread_id) -> bool:
-        for nid, st in list(self._turns.items()):
-            if st.get("app_thread") == thread_id and st.get("turn_id") and self._rpc:
-                try:
-                    self._rpc.call("turn/interrupt", {"threadId": nid, "turnId": st["turn_id"]}, timeout=30)
-                    return True
-                except Exception:
+        """停下这一轮。照 T3 Code（CodexAdapterV2.ts 的 interruptTurn）：这一轮还没开始，就等它开始再中断；
+        这一轮名下的子代理一起中断，它开的后台终端一起结束（Codex 中断一轮之后，命令还会接着跑）。"""
+        st = self._runs.get(thread_id)
+        if st is None:
+            return False
+        st["stop"] = True       # 还没发出去的这一轮不发了
+        held, wake = st.get("held"), st.get("wake")
+        deadline = time.monotonic() + _CODEX_START_WAIT
+        while not wake and not st.get("turn_id") and not st["done"].is_set():
+            if time.monotonic() >= deadline or self._runs.get(thread_id) is not st:
+                return False    # 十秒还没开始：停止送不到
+            time.sleep(0.02)
+        if st.get("skipped"):
+            return True
+        held = st.get("held")
+        rpc = st.get("rpc") or self._rpc
+        native = held.native if held is not None else next((n for n, s in list(self._turns.items()) if s is st), None)
+        if not rpc or not native:
+            return False
+        root, children, terminals = st.get("turn_id"), [], []
+        with self._hold:
+            if held is not None:
+                root = root or (held.turns.get(native) if wake else None)
+                # 来接的一轮没有自己开的子代理：这个对话还在跑的子代理都归它管
+                kids = set(held.agents) if wake else set(st.get("spawned") or ())
+                children = [(child, turn) for child, turn in held.turns.items() if child in kids and turn]
+                # 只结束这一轮和它的子代理开的终端；更早的轮次留下的（比如开着的开发服务器）不动
+                terminals = [(row[0], row[1]) for row in held.commands.values()
+                             if row[1] and (row[0] in kids or (root and row[0] == native and row[2] == root))]
+                if len(held.stopping) > 64:
+                    held.stopping.clear()
+                held.stopping.update(turn for turn in (root, *(turn for _, turn in children)) if turn)
+        stopped = False
+        if root:
+            try:
+                rpc.call("turn/interrupt", {"threadId": native, "turnId": root}, timeout=30)
+                stopped = True
+            except Exception:
+                if not wake:
                     return False
-        return False
+        for child, turn in children:
+            try:
+                rpc.call("turn/interrupt", {"threadId": child, "turnId": turn}, timeout=10)
+                stopped = True
+            except Exception:
+                pass    # 它刚好自己结束了，Codex 会拒绝
+        for thread, pid in terminals:
+            self._terminate(held, rpc, thread, pid)
+        if wake:
+            # 子代理迟迟不报结束也不能一直卡在「正在停止」
+            st["stop_at"] = time.monotonic() + (_STOP_GRACE if stopped else 0)
+            return True
+        return stopped

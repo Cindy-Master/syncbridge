@@ -2083,7 +2083,7 @@ class Desk:
                     sink.reset_effort(effort)
                     effort = ""
             options = {"effort": effort} if effort else {}
-            if getattr(ad, "steer_marks_human", False):
+            if getattr(ad, "steer_marks_human", False) or getattr(ad, "turn_marks_human", False):
                 # 别的对话的消息、回信、子任务通知不是用户本人说的
                 options["human"] = not _follows_thread(user["data"])
             if user["data"].get("wake") and getattr(ad, "keeps_process", False):
