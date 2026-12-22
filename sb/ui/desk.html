@@ -1245,7 +1245,8 @@ async function openThread(id, refresh = false){
   projectDetails(cur);
   resetPanel();
   $("t-native").textContent = Object.keys(v.native).length ? "已接上：" + Object.keys(v.native).map(k => NAMES[k]).join("、") : "";
-  if (!refresh) setSelection(cur.provider, cur.model, cur.mode, cur.effort || "");
+  // 子任务和旁聊的权限跟着主对话走，不套总设置
+  if (!refresh) setSelection(cur.provider, cur.model, cur.kind ? cur.mode : keptMode(cur.mode), cur.effort || "");
   renderAll(); loadThreads(); poll(gen);
   if (!running && items.size) suggestNext();
 }
@@ -1545,7 +1546,7 @@ const commands = {
   new:["新对话","Ctrl+Alt+N"], background:["发送后再开新草稿","Ctrl+Enter"], usage:["用量","Ctrl+U"],
   next:["下一个对话","Ctrl+Alt+ArrowDown"], previous:["上一个对话","Ctrl+Alt+ArrowUp"]
 };
-let prefs = {keys:{}, tools:"line", follow:"steer", sendKey:"enter", theme:"system"}, savingPrefs = false;
+let prefs = {keys:{}, tools:"line", follow:"steer", sendKey:"enter", theme:"system", mode:""}, savingPrefs = false;
 const lightSystem = matchMedia("(prefers-color-scheme: light)");
 function applyTheme(){
   document.documentElement.dataset.theme = prefs.theme === "system" ? (lightSystem.matches ? "light" : "dark") : prefs.theme;
@@ -1608,6 +1609,18 @@ function choice(box, key, id, title, names, current = prefs[key]){
   box.append(field(title, pick));
 }
 function renderChat(box){
+  const tiers = {"":"不固定：每个对话各记各的", ask:"每次都问", edits:"自动改文件", auto:"自动审查", full:"完全放开", default:"按各工具自己的默认"};
+  const perm = h("select", {id:"perm-mode"}, ...Object.entries(tiers).map(([value,label]) => h("option", {value, selected:prefs.mode === value}, label)));
+  perm.onchange = async () => {
+    const next = perm.value;
+    if (next === "full" && !await confirmAction("所有对话都完全放开权限？", "AI 改文件、跑命令都不再问你，新对话、旧对话都一样。只在信任这些项目时开启。", "确认放开")){
+      perm.value = prefs.mode; return;
+    }
+    await savePrefs(box, {mode:next});
+    if (cur && !cur.kind && prefs.mode === next) setSelection(sel.provider, sel.model, keptMode(cur.mode));
+  };
+  box.append(field("权限（所有对话都用这一档）", perm),
+    hint("一直记着，重启、换对话、新建对话都用它；在输入框下面换权限也会改这里。「先出计划」只管当时那个对话。某个工具不支持这一档时，那个工具退回「每次都问」。"));
   choice(box, "follow", "follow", "回答中再发消息", {steer:"插话：手上这一步做完就读到", queue:"排队：等整轮做完再发"});
   box.append(hint("不支持插话时会自动排队。回答中按 " + sendKeys()[1] + " 临时换另一种方式。"));
   choice(box, "sendKey", "send-key", "发送键", {enter:"回车发送，Shift+回车换行", ctrl:"Ctrl+回车发送，回车换行"});
@@ -1979,7 +1992,7 @@ function pickModel(e,provider,model){
     if (index < 0) choices.push([provider,model]);
     else if (choices.length > 1) choices.splice(index,1);
     const [first,modelId] = choices[0];
-    setSelection(first,modelId,sel.mode === "full" && choices.some(([p]) => p !== sel.provider) ? "ask" : sel.mode);
+    setSelection(first,modelId,prefs.mode || (sel.mode === "full" && choices.some(([p]) => p !== sel.provider) ? "ask" : sel.mode));
     multi = choices;
     paintSelection();
     input.focus({preventScroll:true});
@@ -1990,7 +2003,7 @@ function pickModel(e,provider,model){
   }
   const def = sel.provider !== provider ? P[provider]?.defaults?.effort : "";
   const levels = (P[provider]?.models || []).find(m => model ? m.id === model : m.default)?.efforts || [];
-  setSelection(provider,model,sel.provider !== provider && sel.mode === "full" ? "ask" : sel.mode,
+  setSelection(provider,model,prefs.mode || (sel.provider !== provider && sel.mode === "full" ? "ask" : sel.mode),
     def && levels.includes(def) ? def : undefined);
   rememberChoice();
   box.hidden = true; input.focus();
@@ -2008,6 +2021,15 @@ function effortLabel(value){
   const labels = {none:"关闭",off:"关闭",minimal:"最低",low:"低",medium:"中",high:"高",xhigh:"超高",extra:"超高",max:"最高",ultra:"极高",persistent:"持续思考"};
   const key = value.toLowerCase();
   return !value ? "默认" : Object.hasOwn(labels,key) ? labels[key] : value;
+}
+// 权限是长期记住的一个总设置（存在后台，重启、换对话、手机上都一样）：选一次，所有对话都用它，直到你再改。
+// 空着表示没定过，各对话用自己记的。某个工具不支持这一档时，由 setSelection 只在那个工具上退回「每次都问」。
+const keptMode = own => prefs.mode || own;
+async function keepMode(mode){
+  if (mode === "plan" || prefs.mode === mode) return;   // 「先出计划」只是这个对话一时的做法，不当成长期设置
+  prefs.mode = mode;
+  try { prefs = await deskPost("save_preferences", {...prefs, mode}); }
+  catch (e){ toast("权限这次没能长期记住：" + e.message); }
 }
 // 你亲手调过工具、模型、权限或思考等级就记下来，新对话默认沿用（打开旧对话时读它自己的设置，不算调过）
 function rememberChoice(){
@@ -2086,7 +2108,7 @@ function openMenu(id){
           if (m.id === "full" && sel.mode !== "full" &&
               !await confirmAction("完全放开权限？", "AI 改文件、跑命令都不再问你。只在信任这个项目时开启。", "确认放开")) return;
           if (thread !== cur?.id || sel.provider !== p.id) return;
-          sel.mode = m.id; paintSelection(); rememberChoice(); $("text").focus();
+          sel.mode = m.id; paintSelection(); rememberChoice(); keepMode(m.id); $("text").focus();
         }}, m.label);
       return m.supported ? button : h("div", {title:m.note}, button);
     }));
@@ -4053,7 +4075,9 @@ $("n-yes").onclick = async () => {
     // 上次用的这家用不了、换了一家时，用那家在工具接入页设的默认模型和思考等级
     const def = P[p]?.defaults || {};
     const model = same && models.some(m => m.id === last.model) ? last.model : (models.some(m => m.id === def.model) ? def.model : "");
-    const mode = same && (P[p]?.tiers || []).some(m => m.id === last.mode && m.supported) ? last.mode : "default";
+    const tierOk = id => id === "default" || (P[p]?.tiers || []).some(m => m.id === id && m.supported);
+    const mode = prefs.mode ? (tierOk(prefs.mode) ? prefs.mode : tierOk("ask") ? "ask" : "default")
+      : same && tierOk(last.mode) ? last.mode : "default";
     const levels = models.find(m => model ? m.id === model : m.default)?.efforts || [];
     const effort = same && levels.includes(last.effort) ? last.effort : (levels.includes(def.effort) ? def.effort : "");
     const r = await api("/api/desk/create", {cwd: $("n-cwd").value, title: $("n-title").value, provider: p, group_id:newGroup?.id,
@@ -4083,6 +4107,11 @@ setInterval(() => { if (threads.length) renderList(); }, 60000);   // 「几分�
 (async () => {
   try {
     prefs = await deskPost("preferences");
+    if (!prefs.mode){   // 以前只记在这个页面里的「上次选的权限」：接过来，成为长期设置
+      let last = {};
+      try { last = JSON.parse(localStorage.getItem("sb-desk-last") || "{}") || {}; } catch {}
+      if (["ask","edits","auto","full"].includes(last.mode)) await keepMode(last.mode);
+    }
     applyTheme();
     input.placeholder = originalPlaceholder();
     suggestionsOn = (await api("/api/desk/suggestions_enabled")).on;

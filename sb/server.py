@@ -139,7 +139,8 @@ def _desk_send(desk, body):
 
 # 每个地址只接收声明过的字段。文件选择也只传状态列表中的编号。
 # 工具还在跑时再发消息，默认插进这一轮：手上这一步做完就读到，和各家自己的命令行一样。
-_CHAT_DEFAULTS = {"follow": "steer", "sendKey": "enter", "theme": "system"}
+# mode 是长期记住的权限档：空着表示每个对话各记各的；选了就所有对话都用它，直到用户再改。
+_CHAT_DEFAULTS = {"follow": "steer", "sendKey": "enter", "theme": "system", "mode": ""}
 _SETTINGS = {
     "about": {}, "tools": {}, "preferences": {}, "connect": {}, "connect_login": {"tool": str},
     "connect_one": {"tool": str}, "connect_logout": {"tool": str}, "connect_config": {"tool": str},
@@ -268,6 +269,8 @@ def _preferences(data):
         raise ValueError("请选择发送键")
     if data["theme"] not in ("light", "dark", "system"):
         raise ValueError("请选择主题")
+    if data["mode"] not in ("", "default", "ask", "edits", "auto", "full"):
+        raise ValueError("请选择权限")
     keys = data.get("keys")
     if not isinstance(keys, dict) or not keys.keys() <= _KEYS.keys():
         raise ValueError("不认识这个命令")
@@ -295,7 +298,13 @@ class _DeskSettings:
     def handle(self, action, b):
         schema = _SETTINGS[action]
         if action == "save_preferences" and isinstance(b, dict):
-            b = {**_CHAT_DEFAULTS, **b}
+            # 旧页面（升级前打开的、手机上没刷新的）不知道新加的项：没带的沿用已存的，不能把它们冲回默认
+            try:
+                saved = json.loads((self.app.env.state / "desk-preferences.json").read_text("utf-8"))
+                kept = {k: saved[k] for k in _CHAT_DEFAULTS if isinstance(saved, dict) and isinstance(saved.get(k), str)}
+            except (OSError, ValueError, RecursionError):
+                kept = {}
+            b = {**_CHAT_DEFAULTS, **kept, **b}
         if (not isinstance(b, dict) or b.keys() != schema.keys()
                 or any(type(b[k]) is not kind for k, kind in schema.items())):
             raise UserError("参数不对，项目和工作区只能由后台根据对话确定")
