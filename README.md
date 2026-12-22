@@ -116,6 +116,12 @@ python -m pip install --user -r requirements.txt
 | Antigravity | 在 PowerShell 里运行 `irm https://antigravity.google/cli/install.ps1 \| iex`（命令行版 `agy`，不需要开着桌面版） | `agy login` |
 | DeepSeek Harness | 装好 [Node.js](https://nodejs.org/) 24.22.3 或更新版本后 `npm install -g @deepseek-ai/dsh` | 没有登录这一步：模型和密钥写在 dsh 自己的配置里（DeepSeek API 密钥，或自定义的模型网关），卡片上点「打开配置文件夹」 |
 
+**Claude Code 的进程是常驻的。** 一个对话开一个 Claude Code 进程，一轮结束不关，后面的消息接着往里送；空闲满两分钟、后台也没有活了才关，下一条消息来时按原会话重新打开（做法照 T3 Code）。所以：
+
+- AI 放到后台的命令（比如开发服务器）和子代理不会因为一轮结束被杀掉；后台的活做完后 Claude 自己接着汇报，对话里会多一条标着「后台通知」的记录。
+- 后台还有活的时候换模型、权限或工具设置（要换进程才生效），同桥会先提醒一次；确定要停掉它们，把消息再发一次。
+- 点「停下」会连后台的活一起停。退出同桥时所有 Claude Code 进程都会关掉。
+
 DeepSeek Harness 的几点不同：它的权限档在新开会话时就定下，中途换档时同桥会另开一个会话并把前面的对话交接过去；它不能在一轮进行中插话，也没有 `/compact`、计划模式和自动审查。同桥用的是它的 acp 配置，只在 dsh 网页版里加的模型同桥看不到。
 
 ## 两台电脑互通

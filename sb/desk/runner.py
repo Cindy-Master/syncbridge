@@ -1163,7 +1163,7 @@ class Desk:
     def _peer_hop(self, tid):
         """当前这一轮是第几次来回：看最后一条收到的消息。用户发的（包括插话）算 0，
         别的对话的消息或回信（包括中途插进来的）接着往下数。"""
-        users = [i for i in self.store.items(tid) if i["kind"] == "user"]
+        users = [i for i in self.store.items(tid) if i["kind"] == "user" and not i["data"].get("wake")]
         data = users[-1]["data"] if users else {}
         link = data.get("peer") or data.get("peer_reply") or {}
         return link.get("hop", 0) if isinstance(link.get("hop"), int) else 0
@@ -1539,6 +1539,24 @@ class Desk:
         self._publish(tid, "turn", {"state": "started", "provider": provider, "model": model})
         return user
 
+    def tool_resumed(self, tid, provider):
+        """工具在两轮之间自己又开始干活了（后台命令做完、到点叫醒）：开一轮把它的输出接住。
+        True：开了；False：这会儿正有一轮在跑，由那一轮来接；None：这个对话不会再有人接。"""
+        with self.cond:
+            if self.closing:
+                return None
+            t = self.store.thread(tid)
+            if not t or t["archived"] or t["provider"] != provider:
+                return None
+            if tid in self.running:
+                return False
+            try:
+                self._start(tid, t, "后台的活有了结果，Claude 接着处理。", [], provider, t["model"], t["mode"],
+                            data={"wake": True})
+            except Exception:
+                return None
+            return True
+
     def _steer(self, tid, text, atts, provider, model, mode, queued=None, effort=None, why=None) -> dict | None:
         """插进正在跑的这一轮。先记下这条消息再插（它引出的回复才排在它后面）；插不进就删掉、改成排队。
         why 是列表时，插不进的原因放进去，好告诉用户。"""
@@ -1862,6 +1880,8 @@ class Desk:
             if getattr(ad, "steer_marks_human", False):
                 # 别的对话的消息、回信、子任务通知不是用户本人说的
                 options["human"] = not _follows_thread(user["data"])
+            if user["data"].get("wake") and getattr(ad, "keeps_process", False):
+                options["wake"] = True      # 这一轮不发消息，只把工具自己接着干的那段接住
             # Claude / ACP 用文字前缀交接，会遮住原生命令。延迟补交，不能把没发过的历史记为已读。
             # Codex 的历史通过独立 RPC 注入，不影响命令文本。
             raw_command = False
@@ -2002,7 +2022,7 @@ PEER_HOPS = 6   # 两个对话之间连着来回几次（中间用户没说话�
 
 def _follows_thread(data) -> bool:
     """子任务通知、别的对话发来的消息和回信：发出时跟随这个对话当前的工具设置。"""
-    return bool(data.get("delegated") or data.get("peer") or data.get("peer_reply"))
+    return bool(data.get("delegated") or data.get("peer") or data.get("peer_reply") or data.get("wake"))
 
 
 def _looks_like_missing_session(e: Exception) -> bool:

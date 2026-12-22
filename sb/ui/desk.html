@@ -3119,7 +3119,7 @@ function node(i, showWho = true, side = false){
     const atts = (i.data && i.data.attachments) || [];
     const url = a => `/api/desk/attachment?path=${encodeURIComponent(a.path)}`;
     return h("div", {class: "row me" + (i.data && i.data.steer ? " steer" : ""), "data-id": i.id}, h("div", {class: "bub"},
-      i.data?.delegated ? h("span", {class:"tag"}, "子任务通知") :
+      i.data?.delegated ? h("span", {class:"tag"}, "子任务通知") : i.data?.wake ? h("span", {class:"tag"}, "后台通知") :
         i.data?.peer || i.data?.peer_reply ? peerTag(i.data.peer || i.data.peer_reply, !!i.data.peer) :
         i.data && i.data.steer ? h("span", {class: "tag"}, "插话") : null, i.text,
       atts.length ? h("div", {class: "att"}, ...atts.map(a => a.kind === "image" ? h("img", {src: url(a) + "&t=" + TOKEN, alt: a.name, title: a.name}) : h("a", {href: "#", title: a.path}, "📄 " + a.name))) : null),

@@ -373,6 +373,162 @@ class _ClaudeSession:
                 pass
 
 
+_KEEP_IDLE = 120            # 空闲多久关掉开着的 Claude Code 进程。T3 Code 是两分钟（DEFAULT_IDLE_TIMEOUT_MS）
+_KEEP_MAX_PIN = 4 * 3600    # 只是「之后可能还有定时任务」时最多再留多久。T3 Code 是四小时（DEFAULT_MAX_IDLE_PIN_MS）
+_KEEP_POLL = 0.1            # 两轮之间多久看一眼有没有新的一轮
+_KEEP_CONFIRM = 300         # 提醒过「换设置会停掉后台的活」之后，这段时间内再发一次就照办
+_TASK_ENDED = frozenset({"completed", "failed", "killed", "stopped", "cancelled", "canceled"})
+_CLAUDE_KEEPS_WORK = ("Claude 后台还有命令或子代理在跑。这次换了模型、权限或工具设置，要换一个进程才生效，会把它们一起停掉。"
+                      "想等它们做完，就稍后再发；确定要停掉，把这条消息再发一次。这条消息已经留在对话里。")
+
+
+class _Job:
+    """交给 Claude Code 进程的一轮。"""
+
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+        self.answer = Future()
+
+
+class _Kept:
+    """一个对话开着的 Claude Code 进程。
+
+    照 T3 Code 的做法（ProviderSessionManager.ts、ClaudeAdapterV2.ts 的 openQuery）：一轮结束不关进程，后面的消息
+    接着往同一个进程里送；空闲满两分钟、后台也没有活了才关，下一条消息来时按原会话重新打开。
+    这样后台的命令和子代理不会因为「一轮结束」被杀掉，也不存在输入关早了的问题。"""
+
+    def __init__(self, adapter, job):
+        self.adapter, self.thread_id, self.key = adapter, job.thread_id, job.key
+        self.native, self.dirs = job.native_id, set(job.dirs)
+        self.lock = threading.Lock()
+        self.jobs = queue.Queue()
+        self.accepting = True       # 还接新的一轮
+        self.retire = False         # 手上这一轮完了就关（点了停止、出错、这个 SDK 不支持常驻）
+        self.keepable = False
+        self.stop = threading.Event()
+        self.tasks = {}             # 还没结束的后台任务：编号 → 类型
+        self.wake_until = 0.0       # 定了时要回来叫醒的，最晚到什么时候
+        self.refused = float("-inf")
+        self.pre = []               # 两轮之间它自己又开始说话：先读到的消息
+        self.orphan = False         # 没有人接它的输出了：读掉不要
+        self.job, self.last, self.tail = None, job, None
+        self.answered = False       # 手上这一轮出过结果了
+        self.names, self.parents, self.mcp_calls = {}, {}, {}
+        self.loop = self.client = self.received = self.trace = None
+        self.suggest_on = lambda: False
+        self.jobs.put(job)
+        self.thread = threading.Thread(target=self._run, daemon=True, name="claude-" + str(job.thread_id)[:8])
+
+    def _run(self):
+        try:
+            asyncio.run(self.adapter._serve(self))
+        except BaseException as exc:
+            self._fail(exc)
+        finally:
+            with self.lock:
+                self.accepting = False
+            self._fail(RuntimeError("Claude interrupted"))
+            ad = self.adapter
+            with ad._lock:
+                if ad._kept.get(self.thread_id) is self:
+                    del ad._kept[self.thread_id]
+                if (ad._tails.get(self.thread_id) or (None,))[0] is self.stop:
+                    del ad._tails[self.thread_id]
+            if (ad._live.get(self.thread_id) or (None, None))[1] is self.client:
+                ad._live.pop(self.thread_id, None)
+
+    def _fail(self, exc):
+        jobs = [j for j in (self.job, self.last) if j is not None]   # 正在跑的那一轮可能刚被收尾代码摘下来
+        while True:
+            try:
+                jobs.append(self.jobs.get_nowait())
+            except queue.Empty:
+                break
+        for job in jobs:
+            if not job.answer.done():
+                job.answer.set_exception(exc)
+
+    def offer(self, job):
+        """把一轮交给这个进程。接下了返回 None；不接就说原因：closed（进程在关或已经关了）、settings（要换进程）。"""
+        with self.lock:
+            if not self.accepting:
+                return "closed"
+            if not job.wake and (job.key != self.key or job.native_id != self.native or not set(job.dirs) <= self.dirs):
+                return "settings"
+            self.jobs.put(job)
+            return None
+
+    def take(self, closing=False):
+        """取下一轮。closing：没有就此关门，和「刚好有一轮送来」不会交错。"""
+        with self.lock:
+            try:
+                return self.jobs.get_nowait()
+            except queue.Empty:
+                if closing:
+                    self.accepting = False
+                return None
+
+    def close(self):
+        self.retire = True
+        self.stop.set()
+
+    def open_for_more(self):
+        return self.keepable and not self.retire and not self.adapter._shutdown
+
+    def process(self):
+        return getattr(getattr(self.client, "_transport", None), "_process", None)
+
+    def track(self, frame):
+        """记下后台任务的开始和结束（Claude Code 的 task_started / task_notification / task_updated）。"""
+        if not isinstance(frame, dict) or frame.get("type") != "system" or not frame.get("task_id"):
+            return
+        task, kind = frame["task_id"], frame.get("subtype")
+        if kind == "task_started":
+            self.tasks[task] = frame.get("task_type") or ""
+        elif kind == "task_notification":
+            self.tasks.pop(task, None)
+        elif kind == "task_updated":
+            patch = frame.get("patch")
+            if isinstance(patch, dict) and patch.get("status") in _TASK_ENDED:
+                self.tasks.pop(task, None)
+
+    def pending_work(self):
+        """后台还有没有活。关掉进程会把它们一起杀掉（T3 Code：backgroundTasksEndWithProcess），所以有就不关。"""
+        query = getattr(self.client, "_query", None)
+        return bool(self.tasks or time.monotonic() < self.wake_until or self.pre
+                    or getattr(query, "background_agents_running", False) is True
+                    or getattr(query, "_session_state", None) == "running")
+
+    async def sink_now(self):
+        """这一刻该把确认交给哪一轮的界面。它自己接着干、对话台还没来接时，等一等。"""
+        for _ in range(600):
+            if self.job is not None:
+                return self.job.sink
+            if not self.open_for_more():
+                break
+            await asyncio.sleep(0.1)
+        return None
+
+    def suggested(self, text):
+        """「下一句建议」在一轮的结果之后才来。新的一轮已经开始、还没出结果时到的，是上一轮迟到的，不要。"""
+        if self.job is not None and not self.answered:
+            return
+        job = self.job or self.last
+        if job is not None and job.suggest:
+            job.suggest(text)
+
+    def ask_wake(self):
+        """它自己又开始干活了（后台命令做完、到点叫醒）：请对话台开一轮来接。
+        True：开了；False：这会儿正有别的一轮要开始，等它来接；None：没有人会来接。"""
+        wake = getattr(getattr(self.last.sink, "desk", None), "tool_resumed", None)
+        if not callable(wake):
+            return None
+        try:
+            return wake(self.thread_id, "claude")
+        except Exception:
+            return None
+
+
 _CLAUDE_BUSY = ("这个对话的 Claude Code 原会话正在别的窗口里开着（比如终端里的 Claude Code）。两边同时写，"
                 "这里的消息会落到被丢下的分支上，那边和这里之后都看不到。请先在那边退出这个会话或关掉那个窗口，"
                 "再在这里重发；这条消息已经留在对话里。")
@@ -444,7 +600,8 @@ class ClaudeAdapter:
 
     def __init__(self):
         self._live: dict[str, tuple] = {}   # 对话编号 → (事件循环, 客户端)
-        self._tails = {}  # 已答完、仅等建议的 SDK 客户端。新一轮续接前先关掉旧进程。
+        self._tails = {}  # 已答完、仅等建议的 SDK 客户端。新一轮续接前先关掉旧进程。（只在这个 SDK 不支持常驻时用）
+        self._kept = {}   # 对话编号 → 这个对话开着的 Claude Code 进程
         self._lock = threading.Lock()
         self._sessions = set()
         self._shutdown = False
@@ -514,8 +671,10 @@ class ClaudeAdapter:
             self._catalog = time.monotonic() + 300, rows
             return rows
 
+    keeps_process = True   # 调度器据此知道：这家会在两轮之间自己接着干，要它来开一轮接住（wake）
+
     def run_turn(self, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                 mcp=None, attachments=None, compact=False, effort="", human=True) -> dict:
+                 mcp=None, attachments=None, compact=False, effort="", human=True, wake=False) -> dict:
         previous = self._tails.get(thread_id)
         if previous:
             stop, worker = previous
@@ -525,33 +684,51 @@ class ClaudeAdapter:
                 raise RuntimeError("Claude 上一轮进程还在退出，请稍后重试")
         if native_id and claude_session_open_elsewhere(native_id):
             raise RuntimeError(_CLAUDE_BUSY)   # 和 Codex 的「active writer」一样：宁可停下说清楚，不让这一轮悄悄丢掉
-        args = (thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                mcp, attachments or [], compact, effort)
-        if native_id and not compact and getattr(sink, "suggest", None):
-            # SDK 的读任务和退出清理必须留在原事件循环。回答结束即可交还 Desk，
-            # 让异步到达的建议仍有读者，同时不让下一条用户消息排队等预测。
-            answer = Future()
+        tier = normalize_mode(self.name, mode)
+        if tier == "auto" and not _claude_has_auto():
+            tier = "ask"
+            sink.item("permission-mode", "notice", _NO_CLAUDE_AUTO)
+        attachments = attachments or []
+        asks = getattr(sink, "suggest", None)
+        job = _Job(thread_id=thread_id, cwd=cwd, native_id=native_id or "", model=model or "", tier=tier,
+                   history=history, tools_used=tools_used, user_text=user_text, sink=sink, mcp=mcp,
+                   attachments=attachments, compact=compact, effort=effort or "", human=human, wake=wake,
+                   dirs=sorted({str(Path(a["path"]).parent) for a in attachments}),
+                   # 建议只在续接已有会话的普通轮次里要；启动参数则看对话台的总开关，免得每轮一变就要换进程
+                   suggest=asks if native_id and not compact else None,
+                   launch_suggest=bool(asks) or getattr(getattr(sink, "desk", None), "_suggest_enabled", None) is True)
+        job.key = json.dumps([cwd, job.model, tier, job.effort, mcp, job.launch_suggest, tool_prefs.exe("claude") or "",
+                              _claude_chrome((mcp or {}).get("hidden_servers") or ())], sort_keys=True, default=str)
+        self._attach(job)
+        return job.answer.result()
 
-            def run():
-                try:
-                    try:
-                        result = asyncio.run(self._run(*args, answer=answer, human=human))
-                    finally:
-                        self._live.pop(thread_id, None)
-                        with self._lock:
-                            self._tails.pop(thread_id, None)
-                    if not answer.done():
-                        answer.set_result(result)
-                except BaseException as exc:
-                    if not answer.done():
-                        answer.set_exception(exc)
-
-            threading.Thread(target=run, daemon=True).start()
-            return answer.result()
-        try:
-            return asyncio.run(self._run(*args, human=human))
-        finally:
-            self._live.pop(thread_id, None)
+    def _attach(self, job):
+        """把这一轮交给这个对话开着的进程；没有，或者它给不了这一轮要的设置，就开一个新的。"""
+        with self._lock:
+            if self._shutdown:
+                raise RuntimeError("Claude interrupted")
+            kept = self._kept.get(job.thread_id)
+        if kept is not None:
+            reason = kept.offer(job)
+            if reason is None:
+                return
+            if reason == "settings" and kept.pending_work() and time.monotonic() - kept.refused > _KEEP_CONFIRM:
+                kept.refused = time.monotonic()
+                raise RuntimeError(_CLAUDE_KEEPS_WORK)   # T3 Code：ClaudeBackgroundWorkBlocksQueryReplacementError
+            kept.close()
+            kept.thread.join(timeout=25)
+            if kept.thread.is_alive():
+                raise RuntimeError("Claude 上一轮进程还在退出，请稍后重试")
+        if job.wake:
+            # 要接的那个进程已经不在了，没有东西可接
+            job.answer.set_result({"native_id": job.native_id, "error": None})
+            return
+        kept = _Kept(self, job)
+        with self._lock:
+            if self._shutdown:
+                raise RuntimeError("Claude interrupted")
+            self._kept[job.thread_id] = kept
+        kept.thread.start()
 
     steer_marks_human = True   # 调度器会告诉这里：这条消息（开头的或插进来的）是用户本人说的，还是别的对话里的 AI 发来的
 
@@ -623,8 +800,11 @@ class ClaudeAdapter:
             self._shutdown = True
             sessions = list(self._sessions)
             tails = list(self._tails.values())
+            kept = list(self._kept.values())
             for stop, _ in tails:
                 stop.set()
+            for one in kept:
+                one.close()
             for session in sessions:
                 session.loop.call_soon_threadsafe(session.stop, kill_at)
         for session in sessions:
@@ -634,31 +814,25 @@ class ClaudeAdapter:
             worker.join(max(0, deadline - time.monotonic()))
             if worker.is_alive():
                 raise TimeoutError("Claude 建议线程还没退出")
+        for one in kept:
+            one.thread.join(max(0, deadline - time.monotonic()))
+            if one.thread.is_alive():
+                raise TimeoutError("Claude 客户端还没退出")
 
-    async def _run(self, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                   mcp, attachments, compact, effort="", *, answer=None, human=True) -> dict:
-        quiet_sdk()
-        from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
-                                      PermissionResultDeny, ResultMessage, StreamEvent, SystemMessage, TextBlock,
-                                      ToolResultBlock, ToolUseBlock, UserMessage)
-        try:
-            from claude_agent_sdk import RateLimitEvent
-        except ImportError:   # 旧版 SDK 没有额度事件
-            RateLimitEvent = ()
-        prompt = user_text
-        ctx = handoff.as_text(history, tools_used) if history else ""
-        if ctx:
-            prompt = f"{ctx}\n\n[用户这一次的消息]\n{user_text}"
-        files = [a for a in attachments if a.get("kind") != "image"]
-        if files:
-            prompt += "\n\n用户附上了这些文件（需要时直接读取）：\n" + "\n".join(f"- {a['name']}：{a['path']}" for a in files)
-
-        names, parents, mcp_calls = {}, {}, {}
-
-        def agent_sink(parent):
-            return _SubagentSink(sink, parent, names.get(parent)) if parent else sink
+    def _launch(self, kept, job):
+        """这个进程的启动设置。确认和归属这些回调不绑在某一轮上：进程会跨好几轮。"""
+        from claude_agent_sdk import ClaudeAgentOptions, PermissionResultAllow, PermissionResultDeny
+        names, parents = kept.names, kept.parents
+        mcp, attachments = job.mcp, job.attachments
 
         async def can_use_tool(tool, args, context):
+            sink = await kept.sink_now()
+            if sink is None:
+                return PermissionResultDeny(message="对话台没有在看这一轮", interrupt=False)
+
+            def agent_sink(parent):
+                return _SubagentSink(sink, parent, names.get(parent)) if parent else sink
+
             req = {"tool": tool, "title": getattr(context, "title", None) or tool,
                    "detail": _tool_detail(tool, args), "reason": getattr(context, "decision_reason", None) or ""}
             parent = (parents.get(getattr(context, "tool_use_id", None))
@@ -710,61 +884,184 @@ class ClaudeAdapter:
                 extra["disallowed_tools"] = ["mcp__" + name for name in mcp["hidden_servers"]]
         if _claude_chrome((mcp or {}).get("hidden_servers") or ()):
             extra["extra_args"] = {"chrome": None}
-        if attachments:
-            extra["add_dirs"] = sorted({str(Path(a["path"]).parent) for a in attachments})
-        tier = normalize_mode(self.name, mode)
-        if tier == "auto" and not _claude_has_auto():
-            tier = "ask"
-            sink.item("permission-mode", "notice", _NO_CLAUDE_AUTO)
-        if effort:
-            extra["effort"] = effort
-        opts = ClaudeAgentOptions(cwd=cwd, model=model or None, resume=native_id or None,
+        if job.dirs:
+            extra["add_dirs"] = job.dirs
+        if job.effort:
+            extra["effort"] = job.effort
+        return ClaudeAgentOptions(cwd=job.cwd, model=job.model or None, resume=job.native_id or None,
                                   cli_path=tool_prefs.exe("claude") or None,   # 工具接入页里指定了程序位置就用它
-                                  permission_mode=_CLAUDE_MODES.get(tier, "default"), can_use_tool=can_use_tool,
+                                  permission_mode=_CLAUDE_MODES.get(job.tier, "default"), can_use_tool=can_use_tool,
                                   include_partial_messages=True, setting_sources=["user", "project", "local"],
                                   # 不指定的话 SDK 给的是通用的「Claude agent」提示词，少了 Claude Code 自己的协作规则、
                                   # 持久记忆怎么读写、压缩后怎么接着干这几段（2026-12-21 实测少约 3300 token）。
                                   # 用户在同桥里用的就该是完整的 Claude Code。
                                   system_prompt={"type": "preset", "preset": "claude_code"},
-                                  # 中途插话时，一轮会有不止一个「结束」：等所有发出的消息都答完、Claude 空下来才算这一轮结束
+                                  # 主问题答完后接着等后台子代理；SDK 也靠它记着哪些消息还没答完
                                   wait_for_background_agents=True, **extra)
-        session = native_id or ""
+
+    async def _serve(self, kept):
+        """一个 Claude Code 进程的一生：打开，一轮接一轮地干，空闲够久、后台也没活了才关。"""
+        quiet_sdk()
+        from claude_agent_sdk import ClaudeSDKClient
+        kept.loop = asyncio.get_running_loop()
+        kept.received = asyncio.Event()
+        job = kept.take()
+        opts = self._launch(kept, job)
+        suggest = kept.suggested if job.launch_suggest else None
+        kept.trace = trace = _suggest_trace(job.sink, bool(suggest), job.native_id)
+        transport = _claude_transport(opts, suggest, kept.received, trace) if suggest or trace else {}
+        kept.suggest_on = lambda: bool(transport) and transport["transport"].enabled
+        async with self._connect(ClaudeSDKClient(options=opts, **transport)) as client:
+            kept.client = client
+            query = getattr(client, "_query", None)
+            # 两轮之间要自己看着它的输出、知道哪些消息还没答完；这个 SDK 给不了就照旧一轮一关
+            kept.keepable = (callable(getattr(query, "receive_frame", None)) and hasattr(query, "unanswered_prompts")
+                             and _frame_tools() is not None)
+            # 复用握手结果补齐描述，不另起会话，也不发探测消息。
+            try:
+                info = await client.get_server_info() or {}
+                kept.details = {c["name"]: c for c in command_rows(info.get("commands"))}
+            except Exception:
+                kept.details = {}  # 旧版 SDK 可能不提供握手信息，仍可从 init 取名字。
+            if kept.details:
+                self._commands = list(kept.details.values())
+                self.commands_version += 1
+            while job is not None:
+                await self._one_turn(kept, client, job)
+                if not kept.open_for_more():
+                    break
+                job = await self._between_turns(kept, client)
+            if kept.tail is not None:
+                await self._wait_suggestion(kept, kept.tail)
+
+    async def _between_turns(self, kept, client):
+        """两轮之间：进程开着，看着它。有新的一轮就交回去；它自己又开始干活（后台命令做完、到点叫醒）就请对话台
+        开一轮来接；空闲满两分钟、后台也没有活了就返回 None，关掉。"""
+        import anyio
+        parse_message, starts_turn = _frame_tools()
+        query = client._query
+        idle_at, ask_at, asked = time.monotonic(), 0.0, 0
+        while True:
+            if not kept.open_for_more():
+                return None
+            job = kept.take()
+            if job is not None:
+                return job
+            if kept.pre and not kept.orphan:
+                if time.monotonic() >= ask_at:
+                    asked, ask_at = asked + 1, time.monotonic() + 10
+                    answer = await asyncio.to_thread(kept.ask_wake) if asked <= 3 else None
+                    if answer is None:
+                        kept.pre, kept.orphan = [], True
+                await asyncio.sleep(_KEEP_POLL)
+                continue
+            frame = await query.receive_frame(anyio.current_time() + _KEEP_POLL)
+            if frame is None:
+                process = kept.process()
+                if process is None or process.returncode is not None:
+                    return kept.take(closing=True)      # 进程自己没了
+                if time.monotonic() - idle_at >= _KEEP_IDLE:
+                    if kept.pending_work():
+                        idle_at = time.monotonic()      # 后台还有活：过一个周期再看（T3 Code：idle-release-deferred）
+                        continue
+                    return kept.take(closing=True)
+                continue
+            idle_at = time.monotonic()
+            kept.track(frame)
+            if kept.orphan or frame.get("parent_tool_use_id"):
+                continue
+            if starts_turn(frame) or frame.get("type") == "user":
+                message = parse_message(frame)
+                if message is not None:
+                    kept.pre.append(message)
+                    asked, ask_at = 0, 0.0
+
+    async def _wait_suggestion(self, kept, job):
+        """不支持常驻时的老办法：回答已经交回去了，只为等一句「下一句建议」再留一会儿。"""
+        trace, sink = kept.trace, job.sink
+        deadline = time.monotonic() + _SUGGEST_TIMEOUT
+        cancelled = getattr(sink, "cancelled", None)
+        desk = getattr(sink, "desk", None)
+        while not kept.received.is_set():
+            if (kept.stop.is_set() or (isinstance(cancelled, threading.Event) and cancelled.is_set())
+                    or getattr(desk, "closing", False) is True):
+                if trace:
+                    trace("wait=cancelled")
+                break
+            if time.monotonic() >= deadline:
+                if trace:
+                    trace("wait=timeout")
+                break
+            try:
+                await asyncio.wait_for(kept.received.wait(), timeout=0.1)
+            except asyncio.TimeoutError:
+                continue
+
+    async def _one_turn(self, kept, client, job):
+        from claude_agent_sdk import (AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock,
+                                      ToolResultBlock, ToolUseBlock, UserMessage)
+        try:
+            from claude_agent_sdk import RateLimitEvent
+        except ImportError:   # 旧版 SDK 没有额度事件
+            RateLimitEvent = ()
+        thread_id, sink, attachments, compact = job.thread_id, job.sink, job.attachments, job.compact
+        names, parents, mcp_calls = kept.names, kept.parents, kept.mcp_calls
+        prompt = job.user_text
+        ctx = handoff.as_text(job.history, job.tools_used) if job.history else ""
+        if ctx:
+            prompt = f"{ctx}\n\n[用户这一次的消息]\n{job.user_text}"
+        files = [a for a in attachments if a.get("kind") != "image"]
+        if files:
+            prompt += "\n\n用户附上了这些文件（需要时直接读取）：\n" + "\n".join(f"- {a['name']}：{a['path']}" for a in files)
+
+        def agent_sink(parent):
+            return _SubagentSink(sink, parent, names.get(parent)) if parent else sink
+
+        session = kept.native or ""
         error = None
         boundary = None
         result_text = ""
         text_seq: dict[tuple, int] = {}      # 每条助手消息里第几段文字（流式片段与最终消息对上号）
         stream_block: dict[tuple, str] = {}
         final_seq: dict[tuple, int] = {}
-        received = asyncio.Event()
-        suggest = getattr(sink, "suggest", None) if answer is not None else None
-        trace = _suggest_trace(sink, bool(suggest), native_id)
-        transport = _claude_transport(opts, suggest, received, trace) if suggest or trace else {}
         completed = False
-        async with self._connect(ClaudeSDKClient(options=opts, **transport)) as client:
-            self._live[thread_id] = (asyncio.get_running_loop(), client)
-            # 复用握手结果补齐描述，不另起会话，也不发探测消息。
-            try:
-                info = await client.get_server_info() or {}
-                details = {c["name"]: c for c in command_rows(info.get("commands"))}
-            except Exception:
-                details = {}  # 旧版 SDK 可能不提供握手信息，仍可从 init 取名字。
-            if details:
-                self._commands = list(details.values())
-                self.commands_version += 1
-            images = [a for a in attachments if a.get("kind") == "image"]
-            # 和在 Claude Code 对话框里打字一样：用户本人发的消息带「人」的来源标记
-            await client.query(_with_images(prompt, images, human=human))
+        kept.received.clear()
+        kept.answered = False
+        kept.job = job
+        live = self._live[thread_id] = (kept.loop, client)
+        pre, kept.pre = kept.pre, []      # 两轮之间它自己先说的，算进这一轮
+
+        def stopped():
+            cancelled = getattr(sink, "cancelled", None)
+            return isinstance(cancelled, threading.Event) and cancelled.is_set()
+
+        def done():
+            if self._live.get(thread_id) is live:
+                del self._live[thread_id]
+
+        async def messages():
+            for message in pre:
+                yield message
+            if job.wake:
+                if any(isinstance(m, ResultMessage) for m in pre):
+                    done()      # 它那一轮已经整个读到了
+                    return
+            else:
+                images = [a for a in attachments if a.get("kind") == "image"]
+                # 和在 Claude Code 对话框里打字一样：用户本人发的消息带「人」的来源标记
+                await client.query(_with_images(prompt, images, human=job.human))
+            async for message in _until_idle(client, stopped, done):
+                yield message
+
+        try:
             currents = {}
             snapshot, snapshot_id, snapshot_model = {}, None, None
-            def stopped():
-                cancelled = getattr(sink, "cancelled", None)
-                return isinstance(cancelled, threading.Event) and cancelled.is_set()
-
-            async for msg in _until_idle(client, stopped, lambda: self._live.pop(thread_id, None)):
+            async for msg in messages():
                 parent = getattr(msg, "parent_tool_use_id", None)
                 target = agent_sink(parent)
                 current = currents.get(parent, "")
                 if isinstance(msg, SystemMessage):
+                    kept.track(msg.data)
                     if msg.subtype == "task_started":
                         tool_id = msg.data.get("tool_use_id")
                         if tool_id and msg.data.get("task_id"):
@@ -772,7 +1069,7 @@ class ClaudeAdapter:
                     session = (msg.data or {}).get("session_id") or session
                     if msg.subtype == "init" and "slash_commands" in msg.data:
                         rows = command_rows(msg.data["slash_commands"])
-                        self._commands = [details.get(c["name"], c) for c in rows]
+                        self._commands = [kept.details.get(c["name"], c) for c in rows]
                         self.commands_version += 1
                     elif msg.subtype == "compact_boundary":
                         boundary = msg.data.get("compact_metadata") or {}
@@ -820,6 +1117,10 @@ class ClaudeAdapter:
                             if block.name in ("Agent", "Task"):
                                 names[block.id] = (block.input.get("name") or block.input.get("subagent_type")
                                                    or block.input.get("description") or block.name)
+                            if block.name == "ScheduleWakeup":      # 最长一小时后回来；进程关了就没人叫它了
+                                kept.wake_until = max(kept.wake_until, time.monotonic() + 3700)
+                            elif block.name == "CronCreate":
+                                kept.wake_until = max(kept.wake_until, time.monotonic() + _KEEP_MAX_PIN)
                             kind = "file_change" if block.name in FILE_TOOLS else "command"
                             data = {"tool": block.name}
                             if kind == "file_change":
@@ -846,6 +1147,7 @@ class ClaudeAdapter:
                 elif isinstance(msg, ResultMessage):
                     sink.usage = _claude_usage(msg, snapshot, snapshot_model)
                     completed = True
+                    kept.answered = True
                     session = msg.session_id or session
                     result_text = msg.result or ""
                     # 以最后一个结果为准（插话时前面一段可能被切断）
@@ -855,34 +1157,27 @@ class ClaudeAdapter:
                             and cancelled.is_set()):
                         # 是用户点了停止：Claude Code 停下后回「执行中断」加内部诊断（[ede_diagnostic] …），不算出错
                         error = None
-            if (suggest and transport and transport["transport"].enabled and completed
-                    and not error and not received.is_set()):
-                self._live.pop(thread_id, None)
-                stop = threading.Event()
+        finally:
+            done()
+            kept.last, kept.job = job, None
+        kept.native = session
+        if stopped() or error or compact:
+            kept.retire = True      # 点了停止就连后台的活一起停；出错和压缩之后换一个干净的进程
+        if not kept.open_for_more():
+            with kept.lock:
+                kept.accepting = False
+            if job.suggest and kept.suggest_on() and completed and not error and not kept.received.is_set():
                 with self._lock:
                     if self._shutdown:
                         raise RuntimeError("Claude interrupted")
-                    self._tails[thread_id] = (stop, threading.current_thread())
-                if trace:
-                    trace("answer=complete waiting_for_suggestion")
-                answer.set_result({"native_id": session, "error": None})
-                deadline = time.monotonic() + _SUGGEST_TIMEOUT
-                cancelled = getattr(sink, "cancelled", None)
-                desk = getattr(sink, "desk", None)
-                while not received.is_set():
-                    if (stop.is_set() or (isinstance(cancelled, threading.Event) and cancelled.is_set())
-                            or getattr(desk, "closing", False) is True):
-                        if trace:
-                            trace("wait=cancelled")
-                        break
-                    if time.monotonic() >= deadline:
-                        if trace:
-                            trace("wait=timeout")
-                        break
-                    try:
-                        await asyncio.wait_for(received.wait(), timeout=0.1)
-                    except asyncio.TimeoutError:
-                        continue
+                    self._tails[thread_id] = (kept.stop, threading.current_thread())
+                kept.tail = job
+                if kept.trace:
+                    kept.trace("answer=complete waiting_for_suggestion")
+        job.answer.set_result(self._turn_result(compact, error, boundary, result_text, session))
+
+    @staticmethod
+    def _turn_result(compact, error, boundary, result_text, session):
         if compact and not error:
             # 消息太少时 SDK 也可能返回 success，只有手动压缩边界能证明执行过。
             if boundary is None or boundary.get("trigger") == "auto":
@@ -891,6 +1186,16 @@ class ClaudeAdapter:
             detail = f"，压缩前 {tokens} tokens" if isinstance(tokens, int) else ""
             return {"notice": f"Claude Code 已压缩上下文（compact_boundary{detail}）"}
         return {"native_id": session, "error": error}
+
+
+def _frame_tools():
+    """两轮之间读原始消息要用的两个 SDK 内部函数；这个版本的 SDK 没有就返回 None（不常驻）。"""
+    try:
+        from claude_agent_sdk._internal.message_parser import parse_message
+        from claude_agent_sdk._internal.query import starts_main_turn
+    except ImportError:
+        return None
+    return parse_message, starts_main_turn
 
 
 async def _with_images(prompt: str, images: list[dict], priority: str | None = None, human: bool = False):
