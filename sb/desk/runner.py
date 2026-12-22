@@ -1557,7 +1557,9 @@ class Desk:
                 self.store.add_item(tid, "user", text, data, provider, model))
         accepted = False
         try:
-            accepted = ad.steer(tid, text, atts)
+            # 用户本人说的话如实告诉工具；别的对话的消息、回信不算
+            human = not (queued and _follows_thread(queued["data"]))
+            accepted = ad.steer(tid, text, atts, **({"human": human} if getattr(ad, "steer_marks_human", False) else {}))
             if accepted:
                 self.clear_suggestion(tid)
         finally:

@@ -524,8 +524,12 @@ class ClaudeAdapter:
         finally:
             self._live.pop(thread_id, None)
 
-    def steer(self, thread_id, text, attachments=None) -> bool:
-        """往正在跑的这一轮里插话：Claude Code 等手上这个工具调用做完就读到（priority=next，不打断工具）。"""
+    steer_marks_human = True   # 调度器会告诉这里：这句插话是用户本人说的，还是别的对话里的 AI 发来的
+
+    def steer(self, thread_id, text, attachments=None, human=False) -> bool:
+        """往正在跑的这一轮里插话：Claude Code 等手上这个工具调用做完就读到（priority=next，不打断工具）。
+        human：用户本人说的话要如实标出来。经 SDK 发进去的消息默认没有来源，Claude Code 只把它夹在工具输出后面；
+        标了「人」它才会像在终端里那样告诉模型「用户在你干活途中发来消息，请在继续的同时回应」（2026-12-21 实测）。"""
         live = self._live.get(thread_id)
         if not live:
             return False
@@ -536,7 +540,8 @@ class ClaudeAdapter:
             text += "\n\n用户附上了这些文件（需要时直接读取）：\n" + "\n".join(f"- {a['name']}：{a['path']}" for a in files)
         try:
             asyncio.run_coroutine_threadsafe(
-                client.query(_with_images(text, [a for a in atts if a.get("kind") == "image"], priority="next")), loop).result(timeout=15)
+                client.query(_with_images(text, [a for a in atts if a.get("kind") == "image"], priority="next", human=human)),
+                loop).result(timeout=15)
             return True
         except Exception:
             return False
@@ -841,8 +846,9 @@ class ClaudeAdapter:
         return {"native_id": session, "error": error}
 
 
-async def _with_images(prompt: str, images: list[dict], priority: str | None = None):
-    """把图片作为图片内容块和文字一起发给 Claude（流式输入）。priority="next" 表示插进正在跑的这一轮。"""
+async def _with_images(prompt: str, images: list[dict], priority: str | None = None, human: bool = False):
+    """把图片作为图片内容块和文字一起发给 Claude（流式输入）。priority="next" 表示插进正在跑的这一轮；
+    human 表示这是用户本人说的（SDK 只认 human 这一种来源标记）。"""
     import base64
     content = []
     for a in images:
@@ -852,6 +858,8 @@ async def _with_images(prompt: str, images: list[dict], priority: str | None = N
     msg = {"type": "user", "message": {"role": "user", "content": content if images else prompt}, "parent_tool_use_id": None}
     if priority:
         msg["priority"] = priority
+    if human:
+        msg["origin"] = {"kind": "human"}
     yield msg
 
 
