@@ -39,6 +39,10 @@ FOREVER = -1
 _DEFAULT_SNOOZES = [{"minutes": 60}, {"minutes": 180},
                     {"day": "tomorrow", "time": "09:00"}, {"day": "next_monday", "time": "09:00"}]
 _SIDEBAR_FIELDS = ("id", "pinned", "settled_at", "snooze_until", "archived")
+# 重启后自动发的续跑消息。意思照 T3 Code 的 CONTINUE_PROMPT（RestartContinuation.ts:39-40），自己用中文写的。
+RESUME_TEXT = ("接着上次没做完的往下做。上一轮是被中途打断的，当时已经发起的命令或其他操作，可能已经做完，也可能还在运行。"
+               "要重做其中会改动状态的操作之前，先确认它当时没有生效、现在也不在运行；确认不了就直接说明，不要贸然重做。")
+MAX_RESUME_CRASHES = 3   # 同一轮连着在意外退出时被打断，最多自动接这么多次（T3 的 MAX_CONTINUATION_CHAIN）
 log = logging.getLogger(__name__)
 
 
@@ -1559,7 +1563,7 @@ class Desk:
             self.store.update_thread(tid, provider=provider, model=model, mode=mode, effort=effort, **fields)
             # 记下这一轮开始时的思考等级：Antigravity 会在轮中把对话的等级改成它实际用的那档，插话要和开始时比
             self.running[tid] = {"provider": provider, "model": model, "started": time.time(),
-                                 "compact": user["data"].get("compact", False), "effort": effort}
+                                 "compact": user["data"].get("compact", False), "effort": effort, "user": user["id"]}
             self._workers = {w: key for w, key in self._workers.items() if w.is_alive()}
             self._workers[worker] = tid
             worker.start()
@@ -1701,6 +1705,128 @@ class Desk:
                 self._queue_event(tid)
         return self._drain(tid)
 
+    # ---------- 重启后接着做被打断的那一轮（照 T3 Code 的 RestartContinuation） ----------
+    def _resume_enabled(self) -> bool:
+        """设置 → 聊天里的开关。没存过按默认（开）；设置文件坏了读不出来就当关着，不替用户做主。"""
+        try:
+            saved = json.loads((self.state / "desk-preferences.json").read_text("utf-8"))
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError, RecursionError):
+            return False
+        return isinstance(saved, dict) and saved.get("resume", "on") == "on"
+
+    def resume_interrupted(self) -> list[dict]:
+        """同桥启动、服务起来以后调一次：上次退出时还在跑、被退出打断的那一轮，自动发一条续跑消息接着做。
+        每个被打断的轮次只判一次，结果记在它的用户消息上（data.resume），以后重启不再判。返回这次发出的续跑消息。"""
+        enabled = self._resume_enabled()
+        with self.cond:
+            if self.closing:
+                return []
+            cut = self.store.cut_turns()
+            depth = {}
+            for src in cut:
+                n, t = 0, self.store.thread(src["thread_id"])
+                while t and t["parent_id"]:
+                    n, t = n + 1, self.store.thread(t["parent_id"])
+                depth[src["id"]] = n
+        # 子任务排在派它的对话前面：主对话接着做的时候，子任务已经改回「进行中」。其余按被打断的先后。
+        cut.sort(key=lambda src: -depth[src["id"]])
+        return [user for user in (self._resume_one(src, enabled) for src in cut) if user]
+
+    @staticmethod
+    def _resume_crashes(data) -> int:
+        """算上这一次，这一轮连着在意外退出时被打断了几次。正常退出（升级重启）不算。"""
+        before = data.get("resume_crashes") if data.get("resumed") else 0
+        return (before if type(before) is int else 0) + (data.get("cut") == "crash")
+
+    def _resume_blocked(self, src, t, enabled):
+        """调用方持有 cond。None：可以接着做；""：不接，也不用说；别的：不接，这句话留在对话里。"""
+        tid = src["thread_id"]
+        last = self.store.last_user(tid) if t else None
+        if not last or last["id"] != src["id"] or tid in self.running:
+            return ""   # 启动后用户已经先在这个对话里发了消息：不和用户抢
+        data = last["data"]
+        if not enabled or data.get("stop_requested"):
+            return ""   # 设置关着；或者是用户（派活的主对话）先点了停止，同桥才没的
+        if t["archived"]:
+            return "同桥重启前这一轮被打断了；对话已归档，没有自动接着做。"
+        asleep = t["snooze_until"]   # 到点的提醒要等读左栏时才清掉，这里自己比一下时间
+        if t["settled"] or (asleep is not None and (asleep == FOREVER or asleep > self.wall_clock())):
+            return "同桥重启前这一轮被打断了；对话已收起或设了稍后提醒，没有自动接着做。发一句「继续」就能接上。"
+        if data.get("compact"):
+            return "上次的压缩被同桥重启打断了，没有自动重做。"
+        if data.get("cut") == "waiting":
+            return "同桥重启前这一轮正等你确认，没有自动接着做。发一句「继续」就能接上。"
+        if self._resume_crashes(data) > MAX_RESUME_CRASHES:
+            return (f"这一轮已经连着 {self._resume_crashes(data)} 次在同桥意外退出时被打断，不再自动接着做。"
+                    "发一句「继续」就能接上。")
+        if last["provider"] != t["provider"] or t["provider"] not in self.adapters:
+            return "同桥重启前这一轮被打断了；这个对话用的工具已经变了，没有自动接着做。"
+        if not os.path.isdir(t["cwd"] or ""):
+            return f"同桥重启前这一轮被打断了；项目目录不在了（{t['cwd']}），没有自动接着做。"
+        if t["kind"] == "side" and not (self.store.provider_thread(tid, t["provider"]) or {}).get("native_id"):
+            # 旁聊第一问带着的主对话内容只在当时那一轮里，没存下来
+            return "同桥重启前这一问被打断了，没有自动接着做。请重新问一次。"
+        return None
+
+    def _resume_one(self, src, enabled):
+        tid = src["thread_id"]
+
+        def settle(state, note=""):
+            # 调用方持有 cond。判过就落库：同一轮只判这一次，之后重启、开关再打开都不会翻出来重做
+            self.store.settle_cut(src["id"], state)
+            if note:
+                self._notice(tid, note, src["provider"])
+
+        with self.cond:
+            if self.closing:
+                return None
+            t = self.store.thread(tid)
+            why = self._resume_blocked(src, t, enabled)
+            if why is not None:
+                return settle("skipped" if enabled else "off", why)
+            provider = t["provider"]
+        # 问工具装没装、登没登录可能要等一会儿，不能占着调度锁
+        try:
+            ok, reason = self._available(provider)
+            if ok and provider == "antigravity":
+                self._upgrade_agy(tid)
+        except Exception as e:
+            ok, reason = False, f"{type(e).__name__}: {e}"
+        with self.cond:
+            if self.closing:
+                return None
+            t = self.store.thread(tid)
+            why = self._resume_blocked(src, t, enabled)   # 查工具期间用户可能已经发了消息、归档了对话
+            if why is None and not ok:
+                why = f"同桥重启前这一轮被打断了，没有自动接着做：{reason}"
+            if why is not None:
+                return settle("skipped", why)
+            source = self.store.last_user(tid)["data"]   # 上面刚核对过：就是被打断的这一轮
+            data = {"resumed": True, "resume_of": src["id"]}
+            if self._resume_crashes(source):
+                data["resume_crashes"] = self._resume_crashes(source)
+            if isinstance(source.get("peer"), dict):
+                data["peer"] = source["peer"]   # 别的对话问的那一轮：接着做完，回答照常送回给它
+            # 子任务在自己的对话里接着做，做完照常通知派它的对话
+            task = self.store.reopen_task(tid) if t["kind"] == "delegate" else None
+            try:
+                user = self._start(tid, t, RESUME_TEXT, [], t["provider"], t["model"], t["mode"], data=data)
+            except Exception as e:
+                if task:
+                    self.store.finish_task(tid, task["was"])
+                    self._publish(task["parent_id"], "item", self.store.item(task["task_id"]))
+                return settle("skipped", f"同桥重启前这一轮被打断了，没能自动接着做：{e}")
+            if task:
+                self._publish(task["parent_id"], "item", self.store.item(task["task_id"]))
+            settle("sent")
+            if not t["queue_paused"] and any(not _follows_thread(q["data"]) for q in self.store.queue(tid)):
+                # 用户自己排着的消息先停住，等用户看过点「继续」；通知类的照常在这一轮做完后发（照 T3）
+                self.store.update_thread(tid, touch=False, queue_paused=1)
+                self._queue_event(tid)
+            return user
+
     @_writing
     def queue_now(self, tid: str, qid: str) -> dict:
         """排队的某一条：工具在跑就插进这一轮，没在跑就马上发。"""
@@ -1766,6 +1892,12 @@ class Desk:
         if run:
             if self.closing and run.get("interrupt_sent"):
                 return True
+            if not self.closing and not run.get("stopping") and run.get("user"):
+                # 用户（或派活的主对话）点的停止先落库：万一同桥紧接着没了，重启后不能把这一轮当成被退出打断的接着做
+                try:
+                    self.store.update_item(run["user"], data={"stop_requested": True})
+                except KeyError:
+                    pass
             run["stopping"] = True
             if sink := run.get("sink"):
                 sink.cancelled.set()
@@ -1827,10 +1959,15 @@ class Desk:
             if first:
                 self.closing = True
                 self.cond.notify_all()
+                waiting = {slot["thread"] for slot in self.approvals.values() if not slot["event"].is_set()}
                 for slot in self.approvals.values():
                     slot["decision"] = "cancel"
                     slot["event"].set()
                 for tid in list(self.running):
+                    if not self.running[tid].get("stopping"):
+                        # 是同桥退出打断的，不是用户点的停止：记在这一轮上，下次启动接着做（resume_interrupted）。
+                        # 正等用户确认的那种另记，重启后不替用户接着做。
+                        self.running[tid]["cut"] = "waiting" if tid in waiting else "shutdown"
                     self.stop(tid)
             # 不能先等对话线程：它们可能正等卡住的子进程回复。
             for name, adapter in self.adapters.items():
@@ -2041,8 +2178,9 @@ class Desk:
                 self._publish(tid, "item", it)
             state = "stopped" if stopped else ("error" if error else "done")
             turn.update(state=state, ended=time.time())
+            cut = self.running.get(tid, {}).get("cut") if stopped else None   # 同桥退出时打断的（见 shutdown）
             try:   # 记在这一轮的用户消息上：界面据此显示「干了多久 / 你停下了」
-                self._publish(tid, "item", self.store.update_item(user["id"], data={"turn": turn}))
+                self._publish(tid, "item", self.store.update_item(user["id"], data={"turn": turn, **({"cut": cut} if cut else {})}))
             except KeyError:
                 pass
             with self.cond:
@@ -2098,8 +2236,9 @@ PEER_HOPS = 6   # 两个对话之间连着来回几次（中间用户没说话�
 
 
 def _follows_thread(data) -> bool:
-    """子任务通知、别的对话发来的消息和回信：发出时跟随这个对话当前的工具设置。"""
-    return bool(data.get("delegated") or data.get("peer") or data.get("peer_reply") or data.get("wake"))
+    """子任务通知、别的对话发来的消息和回信、重启后的续跑：不是用户本人说的，发出时跟随这个对话当前的工具设置。"""
+    return bool(data.get("delegated") or data.get("peer") or data.get("peer_reply") or data.get("wake")
+                or data.get("resumed"))
 
 
 def _looks_like_missing_session(e: Exception) -> bool:

@@ -1553,7 +1553,7 @@ const commands = {
   new:["新对话","Ctrl+Alt+N"], background:["发送后再开新草稿","Ctrl+Enter"], usage:["用量","Ctrl+U"],
   next:["下一个对话","Ctrl+Alt+ArrowDown"], previous:["上一个对话","Ctrl+Alt+ArrowUp"]
 };
-let prefs = {keys:{}, tools:"line", follow:"steer", sendKey:"enter", theme:"system", mode:""}, savingPrefs = false;
+let prefs = {keys:{}, tools:"line", follow:"steer", sendKey:"enter", theme:"system", mode:"", resume:"on"}, savingPrefs = false;
 const lightSystem = matchMedia("(prefers-color-scheme: light)");
 function applyTheme(){
   document.documentElement.dataset.theme = prefs.theme === "system" ? (lightSystem.matches ? "light" : "dark") : prefs.theme;
@@ -1630,6 +1630,10 @@ function renderChat(box){
     hint("一直记着，重启、换对话、新建对话都用它；在输入框下面换权限也会改这里。「先出计划」只管当时那个对话。某个工具不支持这一档时，那个工具退回「每次都问」。"));
   choice(box, "follow", "follow", "回答中再发消息", {steer:"插话：手上这一步做完就读到", queue:"排队：等整轮做完再发"});
   box.append(hint("不支持插话时会自动排队。回答中按 " + sendKeys()[1] + " 临时换另一种方式。"));
+  const resume = h("input", {type:"checkbox", id:"resume-on-restart", checked:prefs.resume !== "off"});
+  resume.onchange = () => savePrefs(box, {resume:resume.checked ? "on" : "off"});
+  box.append(prefLine(h("label", {}, resume, " 同桥重启后，接着做被打断的那一轮")),
+    hint("同桥退出、升级重启或意外关掉时还在跑的对话，下次启动后自动接着做，并提醒 AI：重做会改动东西的操作之前，先核对上次有没有做成。你自己点了停止的、出错结束的、正等你确认的不会自动接；同一轮只接一次。"));
   choice(box, "sendKey", "send-key", "发送键", {enter:"回车发送，Shift+回车换行", ctrl:"Ctrl+回车发送，回车换行"});
   if (shortcut("background")) box.append(hint("新对话里按 " + keyLabel(shortcut("background")) + " 发送后再开新草稿。"));
   choice(box, "theme", "theme", "主题", {system:"跟随系统", light:"浅色", dark:"深色"});
@@ -2401,7 +2405,7 @@ function plan(turn, live){
   if (!hidden.length && !tokens) return null;
   const end = info.ended || Math.max(turn.user.updated || 0, ...xs.map(i => i.updated || i.created || 0));
   const d = dur(end - turn.user.created);
-  return {keep, first: hidden[0]?.id, hidden: hidden.length, tokens, label: info.state === "stopped" ? `你在 ${d}后停下了` : `干了 ${d}`};
+  return {keep, first: hidden[0]?.id, hidden: hidden.length, tokens, label: info.state === "stopped" && !turn.user.data?.cut ? `你在 ${d}后停下了` : `干了 ${d}`};
 }
 function foldRow(uid, p, open){
   if (!p.hidden) return h("div", {class:"fold"}, p.label, p.tokens);
@@ -3121,6 +3125,7 @@ function node(i, showWho = true, side = false){
     const atts = (i.data && i.data.attachments) || [];
     const url = a => `/api/desk/attachment?path=${encodeURIComponent(a.path)}`;
     return h("div", {class: "row me" + (i.data && i.data.steer ? " steer" : ""), "data-id": i.id}, h("div", {class: "bub"},
+      i.data?.resumed ? h("span", {class:"tag"}, "重启后续跑") :
       i.data?.delegated ? h("span", {class:"tag"}, "子任务通知") : i.data?.wake ? h("span", {class:"tag"}, "后台通知") :
         i.data?.peer || i.data?.peer_reply ? peerTag(i.data.peer || i.data.peer_reply, !!i.data.peer) :
         i.data && i.data.steer ? h("span", {class: "tag"}, "插话") : null, i.text,

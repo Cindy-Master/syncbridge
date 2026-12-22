@@ -157,6 +157,17 @@ class Store:
                                 (status, time.time(), row["task_id"]))
                 return dict(row)
 
+    def reopen_task(self, child_id):
+        """子任务被同桥退出打断、重启后接着做：改回「进行中」，做完照常把结果交给派它的对话。"""
+        with self.lock, self.db:
+            old = self.db.execute("SELECT status FROM delegated_tasks WHERE child_id=?", (child_id,)).fetchone()
+            row = self.db.execute("""UPDATE delegated_tasks SET status='working', delivered=0, result=''
+                WHERE child_id=? AND status IN ('failed','cancelled') RETURNING *""", (child_id,)).fetchone()
+            if row:
+                self.db.execute("UPDATE items SET data=json_set(data,'$.task_status','working'),updated=? WHERE id=?",
+                                (time.time(), row["task_id"]))
+                return {**dict(row), "was": old["status"]}   # was：原来是失败还是已取消，没接上时改回去
+
     def clear_queue(self, tid):
         with self.lock, self.db:
             return self.db.execute("DELETE FROM queue WHERE thread_id=?", (tid,)).rowcount
@@ -492,8 +503,32 @@ class Store:
                 if data.get("imported") or turn.get("state"):
                     continue
                 data["turn"] = {**turn, "state": "interrupted"}
+                # 同桥没来得及收尾就没了（崩了、被杀、关机超时）：这一轮是被退出打断的，启动后可以接着做
+                data["cut"] = "crash"
                 self.db.execute("UPDATE items SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), row["id"]))
                 self._insert_item(row["thread_id"], "notice", "上次关闭时这一轮还没做完", {}, row["provider"], "", "done")
+
+    def cut_turns(self) -> list[dict]:
+        """被同桥退出打断、启动后还没判过要不要接着做的轮次（它们的用户消息），按被打断的先后。
+        data.cut 只有被退出打断的轮次才有（正常退出时还在跑记 shutdown / waiting，没来得及收尾记 crash）；
+        data.resume 是判过之后记下的结果，有了就不再判。已经不是最后一轮的、被退回的也列出来，好让调用方把它们记成不接。"""
+        with self.lock:
+            rows = self.db.execute("""SELECT * FROM items WHERE kind='user'
+                AND json_extract(data, '$.cut') IS NOT NULL AND json_extract(data, '$.resume') IS NULL
+                ORDER BY created, id""").fetchall()
+        return [_item(r) for r in rows]
+
+    def settle_cut(self, iid: str, state: str) -> None:
+        """记下对一个被打断轮次的处理结果。被退回的记录也要能记上，所以不走 update_item。"""
+        with self.lock, self.db:
+            self.db.execute("UPDATE items SET data=json_set(data, '$.resume', ?) WHERE id=?", (state, iid))
+
+    def last_user(self, tid: str) -> dict | None:
+        """这个对话最后一轮的用户消息（不算插话）。"""
+        with self.lock:
+            r = self.db.execute("""SELECT * FROM timeline_items WHERE thread_id=? AND kind='user'
+                AND NOT coalesce(json_extract(data, '$.steer'), 0) ORDER BY ordinal DESC LIMIT 1""", (tid,)).fetchone()
+        return _item(r) if r else None
 
     def update_item(self, iid: str, text: str | None = None, data: dict | None = None, status: str | None = None) -> dict:
         with self.lock:
@@ -591,6 +626,32 @@ class Store:
     def close(self):
         with self.lock:
             self.db.close()
+
+
+def has_cut_turns(path) -> bool:
+    """不创建对话台，先只读地看一眼：有没有上次退出时被打断、还没判过的轮次。
+    最后一轮没有结束信息的（还没被 recover_interrupted 标过）也算。库读不了就当有，交给对话台自己判断。"""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    try:
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            return db.execute("""
+                SELECT 1 FROM items WHERE kind='user'
+                    AND json_extract(data, '$.cut') IS NOT NULL AND json_extract(data, '$.resume') IS NULL
+                UNION ALL
+                SELECT 1 FROM threads t JOIN items i ON i.id=(
+                    SELECT id FROM items WHERE thread_id=t.id AND kind='user' AND rewound IS NULL
+                    AND NOT coalesce(json_extract(data, '$.steer'), 0)
+                    ORDER BY ordinal DESC LIMIT 1)
+                WHERE json_extract(i.data, '$.turn.state') IS NULL
+                AND NOT coalesce(json_extract(i.data, '$.imported'), 0)
+                LIMIT 1""").fetchone() is not None
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return True
 
 
 def _item(r) -> dict:

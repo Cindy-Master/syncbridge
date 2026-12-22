@@ -140,7 +140,8 @@ def _desk_send(desk, body):
 # 每个地址只接收声明过的字段。文件选择也只传状态列表中的编号。
 # 工具还在跑时再发消息，默认插进这一轮：手上这一步做完就读到，和各家自己的命令行一样。
 # mode 是长期记住的权限档：空着表示每个对话各记各的；选了就所有对话都用它，直到用户再改。
-_CHAT_DEFAULTS = {"follow": "steer", "sendKey": "enter", "theme": "system", "mode": ""}
+# resume：同桥重启后，接着做被打断的那一轮（on / off）。默认开，和 T3 Code 的 continueThreadsAfterServerUpdate 一致。
+_CHAT_DEFAULTS = {"follow": "steer", "sendKey": "enter", "theme": "system", "mode": "", "resume": "on"}
 _SETTINGS = {
     "about": {}, "tools": {}, "preferences": {}, "connect": {}, "connect_login": {"tool": str},
     "connect_one": {"tool": str}, "connect_logout": {"tool": str}, "connect_config": {"tool": str},
@@ -271,6 +272,8 @@ def _preferences(data):
         raise ValueError("请选择主题")
     if data["mode"] not in ("", "default", "ask", "edits", "auto", "full"):
         raise ValueError("请选择权限")
+    if data["resume"] not in ("on", "off"):
+        raise ValueError("请选择重启后要不要接着做")
     keys = data.get("keys")
     if not isinstance(keys, dict) or not keys.keys() <= _KEYS.keys():
         raise ValueError("不认识这个命令")
@@ -1036,6 +1039,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
 
     srv = Server(("127.0.0.1", port), H)
     port = srv.server_port
+    if isinstance(app, App):
+        app.desk_port = port   # 重启后续跑不经页面请求，对话台要自己知道页面服务的端口
     settings = _DeskSettings(app, port)
     existing = vars(app).get("_desk") or vars(app).get("desk")
     if existing is not None:
