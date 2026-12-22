@@ -424,6 +424,7 @@ class _Kept:
         self.pre = []               # 两轮之间它自己又开始说话：先读到的消息
         self.orphan = False         # 没有人接它的输出了：读掉不要
         self.steers = {}            # 这一轮里插进去的话：编号 → 文字。结束时还没被读到的要告诉用户
+        self.front = set()          # 主线程正等着的子代理（Agent 工具调用的编号）：插话前先把它们移到后台
         self.uuids = set()          # 这个进程收发过的消息编号，用来看原会话有没有被别处写过
         self.job, self.last, self.tail = None, job, None
         self.answered = False       # 手上这一轮出过结果了
@@ -900,6 +901,8 @@ class ClaudeAdapter:
             # 和收尾在同一个循环里排着队：这一轮已经确定不再读了，就不往里送，让它照常排队
             if self._live.get(thread_id) is not live:
                 raise RuntimeError("这一轮已经在收尾")
+            if kept is not None and kept.client is client:
+                await _to_background(client, list(kept.front))
             await client.query(_with_images(text, [a for a in atts if a.get("kind") == "image"], priority="next",
                                             human=human, uid=uid))
             if kept is not None and kept.client is client:
@@ -1236,6 +1239,7 @@ class ClaudeAdapter:
         kept.job = job              # 第一件事就登记：后面任何一步出错，这一轮都有人给它一个结果
         kept.answered, kept.orphan, kept.job_frames = False, False, 0
         kept.steers.clear()
+        kept.front.clear()
         kept.received.clear()
         names, parents, mcp_calls = kept.names, kept.parents, kept.mcp_calls
         if not job.wake and job.model != kept.model:
@@ -1384,6 +1388,8 @@ class ClaudeAdapter:
                             if block.name in ("Agent", "Task"):
                                 names[block.id] = (block.input.get("name") or block.input.get("subagent_type")
                                                    or block.input.get("description") or block.name)
+                                if not parent and not block.input.get("run_in_background"):
+                                    kept.front.add(block.id)
                             if block.name == "ScheduleWakeup":      # 最长一小时后回来；进程关了就没人叫它了
                                 kept.wake_until = max(kept.wake_until, time.monotonic() + 3700)
                             elif block.name == "CronCreate":
@@ -1405,6 +1411,7 @@ class ClaudeAdapter:
                                 c.get("text", "") for c in (block.content or []) if isinstance(c, dict))
                             if block.is_error and block.tool_use_id in mcp_calls:
                                 out = "MCP 服务调用失败：" + mcp_calls[block.tool_use_id]
+                            kept.front.discard(block.tool_use_id)
                             owner = agent_sink(parent or parents.get(block.tool_use_id))
                             owner.item(f"tool:{block.tool_use_id}", None, None,
                                        {"output": (out or "")[-20_000:], "exit_code": 1 if block.is_error else 0},
@@ -1476,6 +1483,20 @@ class ClaudeAdapter:
             detail = f"，压缩前 {tokens} tokens" if isinstance(tokens, int) else ""
             return {"notice": f"Claude Code 已压缩上下文（compact_boundary{detail}）"}
         return {"native_id": session, "error": error}
+
+
+async def _to_background(client, tool_use_ids):
+    """把主线程正等着的子代理移到后台，这样插进去的话马上就能被读到，不用等它们做完
+    （T3 Code：backgroundForegroundSubagents；Claude Code 的 background_tasks 控制请求，相当于按 Ctrl+B）。
+    这个版本不支持、或者它没在两秒内答复，就照旧：话等子代理做完再被读到。"""
+    request = getattr(getattr(client, "_query", None), "_send_control_request", None)
+    if not callable(request):
+        return
+    for tool_use_id in tool_use_ids:
+        try:
+            await asyncio.wait_for(request({"subtype": "background_tasks", "tool_use_id": tool_use_id}), timeout=2)
+        except Exception:
+            pass
 
 
 def _frame_tools():
