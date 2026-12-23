@@ -4404,7 +4404,8 @@ function chooseProject({title, current} = {}){
     $("pj-parent").value = localStorage.getItem(PARENT_KEY) || parentOf(current || cur?.cwd || "");
     $("d-proj").showModal();
     paintProjects();
-    if (!window.sbMobile) $("pj-q").focus();
+    // 弹窗会自动把光标放进第一个输入框：手机上那样会弹出键盘挡住列表，先不给光标
+    if (window.sbMobile) document.activeElement?.blur(); else $("pj-q").focus();
   });
 }
 function finishProject(path){
