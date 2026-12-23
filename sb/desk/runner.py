@@ -1374,7 +1374,11 @@ class Desk:
             target = self.store.thread(to)
             title = me["title"] or "（未命名）"
             message = (f"【来自对话「{title}」（编号 {tid}）的消息】\n{text}\n\n"
-                       "（这是另一个对话里的 AI 发来的。你答完后，回答会自动送回给它。）")
+                       "（这是另一个对话里的 AI 发来的。你答完后，回答会自动送回给它；"
+                       "已经用 peer_send 单独回过它的话，就不再自动送。）")
+            run = self.running.get(tid)
+            if run is not None:     # 这一轮单独回过谁：轮末就不再把整轮回答当回信送给它
+                run.setdefault("peer_sent", {})[to] = time.time()
             q = self.store.queue_add(to, message, {"peer": {"from": tid, "title": title, "hop": hop}},
                                      target["provider"], target["model"], target["mode"])
             self._wake_event(to, message=True)
@@ -1407,15 +1411,20 @@ class Desk:
             self._queue_event(tid)
         return user
 
-    def _peer_replies(self, tid, user, state):
+    def _peer_replies(self, tid, user, state, sent=None):
         """调用方持有 cond。这一轮里别的对话发来的消息（开头那条，和中途插进来的）：各自把回答放进对方的排队。
+        sent：这一轮用 peer_send 单独发过的对象和时间。收到消息之后单独回过对方，就不再自动送：
+        中途插进来的消息，这一轮剩下的回答多半是写给自己用户的（2026-12-22 一个对话已经单独回过另一个，
+        轮末又把写给用户的进度和待拍板的问题当回信送了过去）。
         返回 [(对方的编号, 排进去的那条)]。"""
+        sent = sent or {}
         if self.closing:
             return []
         items = self.store.items(tid)
         asked = [i for i in items if i["kind"] == "user" and i["ordinal"] >= user["ordinal"]
                  and isinstance(i["data"].get("peer"), dict) and (i["id"] == user["id"] or i["data"].get("steer"))]
-        return [r for r in (self._peer_reply(tid, ask, state, items) for ask in asked) if r]
+        return [r for r in (self._peer_reply(tid, ask, state, items) for ask in asked
+                            if sent.get(ask["data"]["peer"].get("from"), 0) < ask["created"]) if r]
 
     def _peer_reply(self, tid, user, state, items):
         peer = user["data"]["peer"]
@@ -1423,8 +1432,9 @@ class Desk:
         if not src or src["archived"]:
             return None
         me = self.store.thread(tid) or {}
-        texts = [i["text"] for i in items
-                 if i["kind"] == "assistant" and i["ordinal"] > user["ordinal"] and (i["text"] or "").strip()]
+        texts = [i["text"] for i in items       # 子代理说的话不算：那是它们自己干活的过程
+                 if i["kind"] == "assistant" and i["ordinal"] > user["ordinal"] and (i["text"] or "").strip()
+                 and not i["data"].get("subagent")]
         answer = "\n\n".join(texts).strip()[-20000:]
         if state != "done":
             answer = {"error": "对方这一轮出错了", "stopped": "对方这一轮被停下了"}[state] + ("。已有的回答：\n" + answer if answer else "。")
@@ -2343,7 +2353,7 @@ class Desk:
                     self.clear_suggestion(tid)
                 wake = self._complete_task(tid, "stopped" if run.get("stopping") else state,
                                            run.get("suppress_wake")) if t["kind"] == "delegate" else None
-                replies = self._peer_replies(tid, user, state)
+                replies = self._peer_replies(tid, user, state, run.get("peer_sent") or {})
                 self._publish(tid, "turn", {"state": state})
             if wake:
                 self._drain(wake)   # 子任务做完的通知照旧：主对话正在忙就等它这一轮做完
