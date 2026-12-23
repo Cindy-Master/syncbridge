@@ -172,6 +172,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .md a{color:var(--accent);text-decoration:none} .md a:hover{text-decoration:underline}
 .md .lnk{color:var(--accent)}
 .md a.lnk{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.md img.limg{display:block;max-width:100%;max-height:60vh;margin:8px 0;border-radius:8px;border:1px solid var(--line);cursor:pointer}
+.phone .md a.lnk.file::before{content:"⬇ ";text-decoration:none;display:inline-block}
 #d-link{width:min(520px,calc(100% - 40px));padding:18px 20px}
 #d-link .lk-head{display:flex;gap:12px;align-items:flex-start}
 #d-link .lk-ico{flex:none;width:38px;height:38px;border-radius:10px;background:var(--accent-weak);color:var(--accent);display:grid;place-items:center}
@@ -1010,6 +1012,7 @@ if (window.sbDesktop) {
 // ---------- 手机 ----------
 // 手机竖屏先看到对话列表；安卓的返回键依次关：弹窗、菜单、右栏、设置页，最后回到列表。
 const phone = matchMedia("(max-width:700px)");
+if (window.sbMobile) document.body.classList.add("phone");    // 在安卓版同桥里打开的
 $("b-menu").onclick = () => document.body.classList.add("nav");
 window.sbBack = () => {
   const open = [...document.querySelectorAll("dialog[open]")].pop();
@@ -2163,8 +2166,8 @@ const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]*?\S)\*\*|~~
 function link(href, kids){
   if (/^https?:\/\//i.test(href)) return h("a", {href, target: "_blank", rel: "noopener noreferrer"}, ...kids);
   // 本机文件：点了先问后台这是什么，再决定在右栏看、弹窗给选项，还是只给「在资源管理器中显示」
-  if (localHref(href)) return h("a", {class: "lnk", href: "#", title: href.replace(/^<|>$/g, ""),
-    onclick: e => { e.preventDefault(); localLink(href); }}, ...kids);
+  if (localHref(href)) return h("a", {class: "lnk" + (/[\\/][^\\/]+\.[a-z0-9]{1,8}(?:[:#][\w-]*)?$/i.test(href) ? " file" : ""),
+    href: "#", title: href.replace(/^<|>$/g, ""), onclick: e => { e.preventDefault(); localLink(href); }}, ...kids);
   return h("span", {class: "lnk", title: href}, ...kids);   // 其他协议（mailto: 等）：只显示
 }
 function localHref(href){
@@ -2178,12 +2181,34 @@ const LINK_TEXT = /\.(txt|md|csv|tsv|log|json|xml|ya?ml|toml|ini)$/i;
 const LINK_KINDS = [[/\.pdf$/i, "PDF 文档"], [/\.(docx?|odt|rtf)$/i, "Word 文档"], [/\.(xlsx?|ods|csv|tsv)$/i, "表格"],
   [/\.(pptx?|odp)$/i, "演示文稿"], [/\.(png|jpe?g|gif|bmp|webp|tiff?|ico|heic)$/i, "图片"], [/\.(mp4|mkv|mov|avi|webm|wmv)$/i, "视频"],
   [/\.(mp3|wav|flac|m4a|aac|ogg)$/i, "音频"], [/\.(zip|7z|rar)$/i, "压缩包"], [LINK_TEXT, "文本"]];
+// 对话里的本机文件，经后台取（手机上也走这里）。只读文件内容，不在电脑上打开
+const localFileUrl = (id, href) => "/api/desk/local-file?thread=" + encodeURIComponent(id) + "&href=" + encodeURIComponent(href);
+const IMG_HREF = /\.(png|jpe?g|gif|webp|bmp|ico)(?:[:#][\w-]*)?$/i;
+function localImage(href, alt){
+  const id = cur?.id;
+  if (!id) return link(href, [alt || href]);
+  const img = h("img", {class: "limg", alt: alt || "", title: alt || href, src: localFileUrl(id, href) + "&t=" + TOKEN,
+    onclick: () => localLink(href)});
+  img.onerror = () => img.replaceWith(link(href, [alt || href]));      // 图不在了：退回成普通链接
+  return img;
+}
 async function localLink(href){
   const id = cur?.id;
   if (!id) return;
   let d;
   try { d = (await api("/api/desk/local-link", {thread: id, href, action: "info"})).link; }
   catch (e){ return toast(e.message); }
+  // 手机上：文件下载到手机（「在资源管理器中显示」「用默认程序打开」都会弹在电脑屏幕上，手机上没用）。
+  // 项目里的代码和文本照旧在右栏看
+  if (window.sbMobile && !(d.inside && d.exists && !d.is_dir && (d.kind === "other" || LINK_TEXT.test(d.name)) && !/\.html?$/i.test(d.name))){
+    if (!d.exists) return toast("这个文件现在不在了");
+    if (d.is_dir) return toast("这是电脑上的一个文件夹，手机上打不开；要里面哪个文件，让它把那个文件的完整路径写出来");
+    if (!window.sbMobile.download) return toast("手机上的同桥太旧了，装新版才能把文件下载到手机");
+    toast("正在把「" + d.name + "」下载到手机…");
+    try { toast(await window.sbMobile.download(localFileUrl(id, href), d.name) || "已下载"); }
+    catch (e){ toast(e.message || "没下载成功"); }
+    return;
+  }
   // 项目里的代码和文本：直接在右栏「文件」里看（只读）
   if (d.inside && d.exists && !d.is_dir && (d.kind === "other" || LINK_TEXT.test(d.name))){
     setPanel(true, {kind: "file", path: d.rel});
@@ -2232,6 +2257,11 @@ function inline(s){
     else if (m[3] != null) out.push(h("strong", {}, ...inline(m[3])));
     else if (m[4] != null) out.push(h("del", {}, ...inline(m[4])));
     else if (m[5] != null) out.push(h("em", {}, ...inline(m[5])));
+    else if (m[6] != null && s[m.index - 1] === "!" && localHref(m[7] ?? m[8]) && IMG_HREF.test(m[7] ?? m[8])){
+      // ![说明](本机图片的路径)：直接显示（网上的图不加载）
+      if (typeof out.at(-1) === "string" && out.at(-1).endsWith("!")) out[out.length - 1] = out.at(-1).slice(0, -1);
+      out.push(localImage(m[7] ?? m[8], m[6]));
+    }
     else if (m[6] != null) out.push(link(m[7] ?? m[8], inline(m[6])));   // m[7]：尖括号里的地址，可以带空格
     else if (m[9]) out.push(link(m[9], [m[9]]));
     last = re.lastIndex;

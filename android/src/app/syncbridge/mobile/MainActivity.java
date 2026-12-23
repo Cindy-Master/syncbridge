@@ -4,7 +4,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.KeyguardManager;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ContentValues;
 import android.content.ClipboardManager;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -17,6 +19,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
@@ -37,6 +41,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
@@ -256,10 +262,92 @@ public class MainActivity extends Activity implements Hub.Watcher {
             external(url);
         }
 
+        /** 把电脑上的一个文件下载到手机的「下载/同桥」里，再用手机上的应用打开。path 是发给电脑的地址。 */
+        @JavascriptInterface
+        public void download(final int id, String path, final String name) {
+            Link link = Hub.link();
+            if (link == null || path == null || !path.startsWith("/api/desk/local-file?")) {
+                js("__sbDl(" + id + ",false," + Json.quote("和电脑的连接断了") + ")");
+                return;
+            }
+            link.request("GET", path, new byte[0], new Link.Reply() {
+                @Override
+                public void done(int status, String type, byte[] data) {
+                    if (status != 200) {
+                        String why = "电脑没把文件发过来";
+                        try {
+                            Object err = ((Map<?, ?>) Json.parse(new String(data, StandardCharsets.UTF_8))).get("error");
+                            if (err instanceof String) why = (String) err;
+                        } catch (RuntimeException ignored) {
+                        }
+                        js("__sbDl(" + id + ",false," + Json.quote(why) + ")");
+                        return;
+                    }
+                    String mime = type == null || type.isEmpty() ? "application/octet-stream" : type.split(";")[0].trim();
+                    String saved = save(name, mime, data);
+                    js("__sbDl(" + id + "," + (saved != null) + "," + Json.quote(saved != null ? saved : "存不到手机里：手机空间可能不够") + ")");
+                }
+
+                @Override
+                public void fail() {
+                    js("__sbDl(" + id + ",false," + Json.quote("和电脑的连接断了") + ")");
+                }
+            });
+        }
+
         @JavascriptInterface
         public void copy(String text) {
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("同桥", text));
         }
+    }
+
+    /** 存进「下载/同桥」（安卓 10 起不用存储权限），存好就用手机上的应用打开。返回给页面看的一句话；存不了返回 null。 */
+    private String save(String name, String mime, byte[] data) {
+        String safe = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+        if (safe.isEmpty() || safe.startsWith(".")) safe = "文件" + safe;
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, safe);
+        values.put(MediaStore.Downloads.MIME_TYPE, mime);
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/同桥");
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri uri;
+        try {
+            uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) return null;
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) return null;
+                out.write(data);
+            }
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            getContentResolver().update(uri, values, null, null);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+        final String where = "已存到手机的「下载/同桥」：" + safe;
+        // 安装包不在这里打开：要让同桥有「安装应用」的权限才行，这个权限不要。到文件管理里点它装
+        if (mime.equals("application/vnd.android.package-archive")) return where + "，到文件管理里点它安装";
+        final String shown = safe;
+        final Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        final boolean[] opened = {false};
+        final CountDownLatch done = new CountDownLatch(1);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    startActivity(Intent.createChooser(view, "打开 " + shown).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    opened[0] = true;
+                } catch (ActivityNotFoundException | SecurityException ignored) {
+                }
+                done.countDown();
+            }
+        });
+        try {
+            done.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return opened[0] ? where : where + "（手机上没有能打开这类文件的应用）";
     }
 
     private void js(final String code) {
@@ -373,7 +461,11 @@ public class MainActivity extends Activity implements Hub.Watcher {
             + "reject(new DOMException('已取消','AbortError'))}},{once:true});"
             + "N.request(id,String(init.method||'GET').toUpperCase(),url.pathname+url.search,"
             + "typeof init.body==='string'?init.body:'')})};"
-            + "window.sbMobile={settings:function(){N.settings()}};"
+            + "var dl=new Map(),dseq=0;"
+            + "window.__sbDl=function(id,ok,msg){var p=dl.get(id);if(!p)return;dl.delete(id);ok?p.resolve(msg):p.reject(new Error(msg))};"
+            + "window.sbMobile={settings:function(){N.settings()},"
+            + "download:function(path,name){return new Promise(function(resolve,reject){var id=++dseq;"
+            + "dl.set(id,{resolve:resolve,reject:reject});N.download(id,String(path),String(name||''))})}};"
             + "window.open=function(u){N.open(String(new URL(u,location.href)));return null};"
             + "document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');"
             + "if(a&&/^https?:/.test(a.href)&&a.origin!==location.origin){e.preventDefault();N.open(a.href)}},true);"

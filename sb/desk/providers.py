@@ -714,6 +714,7 @@ def claude_session_open_elsewhere(session_id: str, base: Path | None = None) -> 
 
 class ClaudeAdapter:
     name = "claude"
+    takes_context = True    # 「用户在手机上」这类说明单独成一块发，不混进用户的话里
     MODES = [("default", "按 Claude 的默认设置"), *_LABELS.items()]
 
     @staticmethod
@@ -800,7 +801,7 @@ class ClaudeAdapter:
     keeps_process = True   # 调度器据此知道：这家会在两轮之间自己接着干，要它来开一轮接住（wake）
 
     def run_turn(self, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                 mcp=None, attachments=None, compact=False, effort="", human=True, wake=False) -> dict:
+                 mcp=None, attachments=None, compact=False, effort="", human=True, wake=False, context="") -> dict:
         previous = self._tails.get(thread_id)
         if previous:
             stop, worker = previous
@@ -828,7 +829,7 @@ class ClaudeAdapter:
         job = _Job(thread_id=thread_id, cwd=cwd, native_id=native_id or "", model=model or "", tier=tier,
                    history=history, tools_used=tools_used, user_text=user_text, sink=sink, mcp=mcp,
                    attachments=attachments, compact=compact, effort=effort or "", human=human, wake=wake,
-                   dirs=sorted(dirs),
+                   dirs=sorted(dirs), context=context or "",
                    # 建议只在续接已有会话的普通轮次里要；启动参数则看对话台的总开关，免得每轮一变就要换进程
                    suggest=asks if native_id and not compact else None,
                    launch_suggest=bool(asks) or getattr(getattr(sink, "desk", None), "_suggest_enabled", None) is True)
@@ -926,7 +927,7 @@ class ClaudeAdapter:
 
     steer_marks_human = True   # 调度器会告诉这里：这条消息（开头的或插进来的）是用户本人说的，还是别的对话里的 AI 发来的
 
-    def steer(self, thread_id, text, attachments=None, human=False) -> bool:
+    def steer(self, thread_id, text, attachments=None, human=False, context="") -> bool:
         """往正在跑的这一轮里插话：Claude Code 等手上这个工具调用做完就读到（priority=next，不打断工具）。
         human：用户本人说的话要如实标出来。经 SDK 发进去的消息默认没有来源，Claude Code 只把它夹在工具输出后面；
         标了「人」它才会像在终端里那样告诉模型「用户在你干活途中发来消息，请在继续的同时回应」（2026-12-21 实测）。"""
@@ -951,7 +952,7 @@ class ClaudeAdapter:
             if kept is not None and kept.client is client:
                 await _to_background(client, list(kept.front))
             await client.query(_with_images(text, [a for a in atts if a.get("kind") == "image"], priority="next",
-                                            human=human, uid=uid))
+                                            human=human, uid=uid, context=context))
             if kept is not None and kept.client is client:
                 kept.steers[uid] = text
                 kept.uuids.add(uid)
@@ -1382,7 +1383,8 @@ class ClaudeAdapter:
                 uid = str(uuid.uuid4())
                 kept.uuids.add(uid)
                 # 和在 Claude Code 对话框里打字一样：用户本人发的消息带「人」的来源标记
-                await client.query(_with_images(prompt, images, human=job.human, uid=uid))
+                await client.query(_with_images(prompt, images, human=job.human, uid=uid,
+                                                context=getattr(job, "context", "")))
             if kept.keepable:
                 async for message in self._read(kept, client, job, stopped):
                     yield message
@@ -1605,7 +1607,7 @@ def _frame_tools():
 
 
 async def _with_images(prompt: str, images: list[dict], priority: str | None = None, human: bool = False,
-                       uid: str | None = None):
+                       uid: str | None = None, context: str = ""):
     """把图片作为图片内容块和文字一起发给 Claude（流式输入）。priority="next" 表示插进正在跑的这一轮；
     human 表示这是用户本人说的（SDK 只认 human 这一种来源标记）。"""
     import base64
@@ -1614,7 +1616,10 @@ async def _with_images(prompt: str, images: list[dict], priority: str | None = N
         data = base64.b64encode(Path(a["path"]).read_bytes()).decode("ascii")
         content.append({"type": "image", "source": {"type": "base64", "media_type": a.get("mime") or "image/png", "data": data}})
     content.append({"type": "text", "text": prompt})
-    msg = {"type": "user", "message": {"role": "user", "content": content if images else prompt}, "parent_tool_use_id": None}
+    if context:     # 同桥另外要告诉它的（比如用户在手机上）：单独一块，和 Claude Code 自己加说明的样子一样
+        content.append({"type": "text", "text": _reminder(context)})
+    msg = {"type": "user", "message": {"role": "user", "content": content if images or context else prompt},
+           "parent_tool_use_id": None}
     if priority:
         msg["priority"] = priority
     if human:
@@ -1630,6 +1635,20 @@ _SB_RUNTIME = ("<runtime_info>被问到时可以说：你是在同桥（SyncBrid
                "提到或做出来的文件，用完整路径写成 Markdown 链接，例如 [http.py](C:\\项目\\src\\http.py)："
                "用户在同桥里点一下就能打开，在手机上点一下就会下载到手机。图片可以用 ![说明](完整路径) 直接显示在对话里。"
                "</runtime_info>")
+
+
+def _reminder(context: str) -> str:
+    """Claude Code 自己往用户消息里加的说明就是这个样子（<system-reminder> 单独一块）。"""
+    return "<system-reminder>\n" + context + "\n</system-reminder>"
+
+
+def _codex_context(context: str = "") -> dict:
+    """Codex 的 turn/start、turn/steer 带的 additionalContext（照 T3 Code 的 buildCodexAdditionalContext）。
+    每次都给全：给了就整组替换，所以从手机换回电脑发时，「在手机上」那段会被去掉。"""
+    out = {"syncbridge_runtime": {"kind": "application", "value": _SB_RUNTIME.format(harness="Codex")}}
+    if context:
+        out["syncbridge_client"] = {"kind": "application", "value": context}
+    return out
 
 
 def _codex_inputs(text: str, attachments) -> list[dict]:
@@ -2049,6 +2068,7 @@ class CodexAdapter(_RpcAdapter):
     session_effort = True  # 默认模型要等 thread/start 或 resume 返回才能确定。
     keeps_process = True   # 两轮之间它自己接着干时，调度器开一轮来接（wake）
     turn_marks_human = True    # 「再发一次就照办」只认用户本人：要调度器说明这条是不是本人发的
+    takes_context = True       # 「用户在手机上」这类说明放进 additionalContext，不混进用户的话里
     name = "codex"
     MODES = [("default", "按你的 Codex 设置")] + [(k, _LABELS[k]) for k in _CODEX_MODES]
 
@@ -2063,6 +2083,7 @@ class CodexAdapter(_RpcAdapter):
     def __init__(self, exe_finder=None):
         super().__init__()
         self._exe_finder = exe_finder
+        self._no_context = False    # 这版 Codex 不认 additionalContext（旧版）：之后都不带
         self._rpc_custom = ""   # 现在开着的 app-server 是不是用工具接入页指定的程序起的
         self._lock = threading.Lock()
         self._turns: dict[str, dict] = {}   # Codex 会话编号 → 当前这一轮的状态
@@ -2695,7 +2716,7 @@ class CodexAdapter(_RpcAdapter):
 
     # ---------- 跑一轮 ----------
     def run_turn(self, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                 mcp=None, attachments=None, compact=False, effort="", human=True, wake=False) -> dict:
+                 mcp=None, attachments=None, compact=False, effort="", human=True, wake=False, context="") -> dict:
         st = {"sink": sink, "done": threading.Event(), "error": None, "turn_id": None, "app_thread": thread_id,
               "agents": {}, "summaries": {}, "replies": set(), "spawned": set(), "wake": wake}
         self._runs[thread_id] = st      # 从这里起，点停止就找得到这一轮
@@ -2704,7 +2725,8 @@ class CodexAdapter(_RpcAdapter):
                 return self._wake_turn(st, native_id, mode)
             return self._send_turn(st, thread_id=thread_id, cwd=cwd, native_id=native_id, model=model, mode=mode,
                                    history=history, tools_used=tools_used, user_text=user_text, sink=sink, mcp=mcp,
-                                   attachments=attachments, compact=compact, effort=effort, human=human)
+                                   attachments=attachments, compact=compact, effort=effort, human=human,
+                                   context=context)
         finally:
             if self._runs.get(thread_id) is st:
                 del self._runs[thread_id]
@@ -2774,7 +2796,7 @@ class CodexAdapter(_RpcAdapter):
                 _SubagentSink(st["sink"], agent, st["agents"][agent]).item("summary", "assistant", message)
 
     def _send_turn(self, st, *, thread_id, cwd, native_id, model, mode, history, tools_used, user_text, sink,
-                   mcp, attachments, compact, effort, human) -> dict:
+                   mcp, attachments, compact, effort, human, context="") -> dict:
         tier = normalize_mode(self.name, mode)
         custom = "" if self._exe_finder else tool_prefs.exe("codex")
         # 「再发一次就照办」要对得上的那组设置
@@ -2879,19 +2901,20 @@ class CodexAdapter(_RpcAdapter):
                         return {"error": "这个工具不支持压缩"}
                     raise
             else:
-                params = {"threadId": native_id, "input": _codex_inputs(user_text, attachments), **turn_permissions}
+                params = {"threadId": native_id, "input": _codex_inputs(user_text, attachments), **turn_permissions,
+                          "additionalContext": _codex_context(context)}
                 if model:
                     params["model"] = model
                 if effort:
                     params["effort"] = effort
                 try:
-                    r = rpc.call("turn/start", params)
+                    r = self._call_turn(rpc, "turn/start", params)
                 except _RpcError as exc:
                     # 只重试明确被拒绝的参数，不重发执行中断或超时的请求。
                     if "effort" not in params or exc.code != -32602 or "effort" not in str(exc).lower():
                         raise
                     sink.reset_effort(effort)
-                    r = rpc.call("turn/start", {k: v for k, v in params.items() if k != "effort"})
+                    r = self._call_turn(rpc, "turn/start", {k: v for k, v in params.items() if k != "effort"})
                 st["turn_id"] = (r.get("turn") or {}).get("id") or st["turn_id"]
             while not st["done"].wait(1):
                 if not rpc.alive():
@@ -2908,7 +2931,19 @@ class CodexAdapter(_RpcAdapter):
             return {"notice": "未收到 Codex 压缩完成的确认"}
         return {"native_id": native_id, "error": st["error"]}
 
-    def steer(self, thread_id, text, attachments=None) -> bool:
+    def _call_turn(self, rpc, method, params, **kw):
+        """发 turn/start、turn/steer。旧版 Codex 不认 additionalContext 就去掉再发一次，以后都不带。"""
+        if self._no_context:
+            params = {k: v for k, v in params.items() if k != "additionalContext"}
+        try:
+            return rpc.call(method, params, **kw)
+        except _RpcError as exc:
+            if "additionalContext" not in params or "additionalcontext" not in str(exc).lower():
+                raise
+            self._no_context = True
+            return rpc.call(method, {k: v for k, v in params.items() if k != "additionalContext"}, **kw)
+
+    def steer(self, thread_id, text, attachments=None, context="") -> bool:
         """往正在跑的这一轮里插话（Codex 的 turn/steer）。这一轮已经结束、或这种轮次不能插话时返回 False。"""
         for nid, st in list(self._turns.items()):
             rpc = st.get("rpc") or self._rpc
@@ -2916,8 +2951,9 @@ class CodexAdapter(_RpcAdapter):
                 continue
             if st.get("turn_id"):
                 try:
-                    rpc.call("turn/steer", {"threadId": nid, "expectedTurnId": st["turn_id"],
-                                            "input": _codex_inputs(text, attachments)}, timeout=30)
+                    self._call_turn(rpc, "turn/steer", {"threadId": nid, "expectedTurnId": st["turn_id"],
+                                                        "input": _codex_inputs(text, attachments),
+                                                        "additionalContext": _codex_context(context)}, timeout=30)
                     return True
                 except Exception:
                     return False
@@ -2929,8 +2965,9 @@ class CodexAdapter(_RpcAdapter):
                         return False
                     held.turns[nid] = ""    # 先占着，免得回执到之前这一轮被当成「没事了」收掉
                 try:
-                    r = rpc.call("turn/start", {"threadId": nid, "input": _codex_inputs(text, attachments),
-                                                **st.get("turn_params", {})}, timeout=30) or {}
+                    r = self._call_turn(rpc, "turn/start", {"threadId": nid, "input": _codex_inputs(text, attachments),
+                                                            **st.get("turn_params", {}),
+                                                            "additionalContext": _codex_context(context)}, timeout=30) or {}
                 except Exception:
                     with self._hold:
                         if held.turns.get(nid) == "":

@@ -1553,8 +1553,9 @@ class Desk:
     @_writing
     def send(self, tid: str, text: str, provider: str, model: str = "", mode: str = "default",
              attachments: list | None = None, follow: str = "steer", composer: dict | None = None,
-             *, effort: str | None = None, effort_reset=False) -> dict:
-        """发一条消息。工具还在跑时：follow="steer" 插进这一轮（同一个工具且它支持时），否则排队等这一轮做完。"""
+             *, effort: str | None = None, effort_reset=False, client: str | None = None) -> dict:
+        """发一条消息。工具还在跑时：follow="steer" 插进这一轮（同一个工具且它支持时），否则排队等这一轮做完。
+        client="phone"：用户是在手机上发的（交给工具时会告诉它，见 PHONE_CONTEXT）。"""
         self._active_thread(tid)
         if provider not in self.adapters:
             raise ValueError("未知的工具")
@@ -1571,6 +1572,8 @@ class Desk:
         if not text and not atts:
             raise ValueError("消息是空的")
         data = {"attachments": atts} if atts else {}
+        if client == "phone":
+            data["client"] = "phone"
         if composer:
             data.update({key: composer[key] for key in ("body", "quotes", "reviews") if key in composer})
         if not text:
@@ -1592,7 +1595,7 @@ class Desk:
             if not run and (t["queue_paused"] or not self.store.queue(tid)):
                 return self._start(tid, t, text, atts, provider, model, mode, data=data)
         if run and follow == "steer" and run["provider"] == provider and not effort_reset:
-            user = self._steer(tid, text, atts, provider, model, mode, effort=effort)
+            user = self._steer(tid, text, atts, provider, model, mode, effort=effort, client=client)
             if user:
                 return user
         with self.cond:
@@ -1676,7 +1679,7 @@ class Desk:
                 return None
             return True
 
-    def _steer(self, tid, text, atts, provider, model, mode, queued=None, effort=None, why=None) -> dict | None:
+    def _steer(self, tid, text, atts, provider, model, mode, queued=None, effort=None, why=None, client=None) -> dict | None:
         """插进正在跑的这一轮。先记下这条消息再插（它引出的回复才排在它后面）；插不进就删掉、改成排队。
         why 是列表时，插不进的原因放进去，好告诉用户。"""
         def refuse(reason):
@@ -1697,14 +1700,20 @@ class Desk:
             if t["parent_id"] and (t["provider"] != provider or
                                    t["mode"] != self._bounded(t, provider, mode, notify=bool(queued))):
                 return refuse("这条的权限和这一轮不同")
-        data = {"steer": True, **({"attachments": atts} if atts else {})}
+        data = {"steer": True, **({"attachments": atts} if atts else {}), **({"client": "phone"} if client == "phone" else {})}
         user = (self.store.take_queued(tid, queued["id"], steer=True) if queued else
                 self.store.add_item(tid, "user", text, data, provider, model))
+        context = _client_context(queued["data"] if queued else data, text)
+        extra = {}
+        if context and getattr(ad, "takes_context", False):
+            extra["context"] = context
+        elif context:
+            text = text + "\n\n<system-reminder>\n" + context + "\n</system-reminder>"
         accepted = False
         try:
             # 用户本人说的话如实告诉工具；别的对话的消息、回信不算
             human = not (queued and _follows_thread(queued["data"]))
-            accepted = ad.steer(tid, text, atts, **({"human": human} if getattr(ad, "steer_marks_human", False) else {}))
+            accepted = ad.steer(tid, text, atts, **({"human": human} if getattr(ad, "steer_marks_human", False) else {}), **extra)
             if accepted:
                 self.clear_suggestion(tid)
         finally:
@@ -2185,9 +2194,15 @@ class Desk:
                 return  # 拍照期间点了停止，别再启动工具。结束快照仍在 finally 里拍。
             if native and token is not None:
                 sink.suggest = self._suggest_callback(tid, token, sink, text, atts)
+            said = text     # 交给工具的话：手机上发的另外带一段说明（能单独传的工具单独传，不能的接在后面）
+            context = "" if raw_command else _client_context(user["data"], text)
+            if context and getattr(ad, "takes_context", False):
+                options["context"] = context
+            elif context:
+                said = text + "\n\n<system-reminder>\n" + context + "\n</system-reminder>"
             try:
                 r = ad.run_turn(thread_id=tid, cwd=t["cwd"], native_id=native, model=model, mode=mode,
-                                history=hist, tools_used=tools, user_text=text, sink=sink,
+                                history=hist, tools_used=tools, user_text=said, sink=sink,
                                 mcp=self._session_mcp(tid, provider, sink), attachments=atts or [], **options)
             except Exception as e:  # 原会话找不到等：转成「新开会话 + 交接全部历史」再试一次
                 if native and _looks_like_missing_session(e):
@@ -2204,7 +2219,7 @@ class Desk:
                 else:
                     hist, tools = self._history(tid, provider, user["ordinal"], None)
                 r = ad.run_turn(thread_id=tid, cwd=t["cwd"], native_id="", model=model, mode=mode,
-                                history=hist, tools_used=tools, user_text=text, sink=sink,
+                                history=hist, tools_used=tools, user_text=said, sink=sink,
                                 mcp=self._session_mcp(tid, provider, sink), attachments=atts or [], **options)
             error = r.get("error")
             unread = [str(x) for x in r.get("unread") or []]
@@ -2303,6 +2318,21 @@ class Desk:
 
 
 PEER_HOPS = 6   # 两个对话之间连着来回几次（中间用户没说话）就停下，免得两个 AI 没完没了
+
+
+# 用户在手机上发的消息，交给工具时另外带上这一段（不进记录、不进交接的历史）。没有它，工具以为用户
+# 还坐在电脑前：做好的文件只报一个电脑上的路径、让用户「去某某文件夹看」，手机上打不开。
+PHONE_CONTEXT = ("用户这条消息是在手机上的同桥里发的：用户此刻看不到电脑屏幕，也打不开电脑上的文件夹。"
+                 "要把文件给用户（做好的成品、截图、日志、安装包等），在回复里把文件的完整路径写成 Markdown 链接，"
+                 "例如 [报告.pdf](C:\\项目\\报告.pdf)：用户在手机上点一下就会下载到手机并打开。"
+                 "图片可以用 ![说明](完整路径) 直接显示在对话里。不要让用户去电脑上的某个文件夹里找，也不用提起这段说明。")
+
+
+def _client_context(data, text="") -> str:
+    """这条消息要另外告诉工具的事：现在只有「是在手机上发的」。原样发给工具的命令（/开头）不带，免得命令变了样。"""
+    if (data or {}).get("client") != "phone" or str(text).lstrip().startswith("/"):
+        return ""
+    return PHONE_CONTEXT
 
 
 def _follows_thread(data) -> bool:

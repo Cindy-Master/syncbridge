@@ -34,6 +34,8 @@ from .mobile import Mobile, MobileError
 
 UI = Path(__file__).resolve().parent / "ui" / "index.html"
 DESK_UI = Path(__file__).resolve().parent / "ui" / "desk.html"
+# 手机端一条消息最多 48 MiB（sb/mobile.py 和安卓端 Proto.java 的 MESSAGE_LIMIT），给请求头留出余量
+MOBILE_FILE_LIMIT = 40 * 1024 * 1024
 TERMINAL_POSTS = {"desk/terminal_open", "desk/terminal_write", "desk/terminal_resize", "desk/terminal_close"}
 TERMINAL_WRITE_LIMIT = 64 * 1024
 
@@ -101,7 +103,7 @@ def _terminal_size(cols, rows):
     return cols, rows
 
 
-def _desk_send(desk, body):
+def _desk_send(desk, body, client=None):
     tid, text = body.get("thread", ""), body.get("text", "")
     provider, composer = body.get("provider", ""), body.get("composer")
     files = body.get("attachments") or []
@@ -121,7 +123,8 @@ def _desk_send(desk, body):
     if not command:
         return {"item": desk.send(tid, text, provider, body.get("model") or "", body.get("mode") or "default",
                                   files, "queue" if body.get("follow") == "queue" else "steer", composer,
-                                  effort=body.get("effort"), effort_reset=body.get("effort_reset") is True)}
+                                  effort=body.get("effort"), effort_reset=body.get("effort_reset") is True,
+                                  client=client)}
     if files and command[0] != "model":
         raise ValueError("内置命令不能带附件")
     name, arg = command
@@ -529,6 +532,50 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     raise
                 self.close_connection = True
 
+        def _local_file(self, q):
+            """对话里提到的本机文件：手机上点了就下载到手机，对话里的 ![图](路径) 也从这里取图。
+            只读文件内容，不在电脑上打开、不执行。网页、SVG 这类文件按附件发，加上禁止执行脚本的限制。"""
+            thread = app.desk.store.thread(q.get("thread", [""])[0])
+            if not thread:
+                return self._json({"error": "没有这个对话"}, 404)
+            try:
+                d = local_links.downloadable(q.get("href", [""])[0], thread["cwd"])
+                size = os.path.getsize(d["path"])
+            except local_links.LinkError as e:
+                return self._json({"error": str(e)}, 400)
+            except OSError as e:
+                return self._json({"error": f"读不了这个文件：{e.strerror or e}"}, 400)
+            if self.headers.get("X-SB-Mobile") and size > MOBILE_FILE_LIMIT:
+                return self._json({"error": f"这个文件有 {size / 1048576:.0f} MB，手机上一次最多下 "
+                                            f"{MOBILE_FILE_LIMIT // 1048576} MB"}, 413)
+            import mimetypes
+            ctype = mimetypes.guess_type(d["name"])[0] or "application/octet-stream"
+            try:
+                f = open(d["path"], "rb")
+            except OSError as e:
+                return self._json({"error": f"读不了这个文件：{e.strerror or e}"}, 400)
+            with f:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(d["name"]))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                try:
+                    self.end_headers()
+                    left = size
+                    while left > 0:
+                        chunk = f.read(min(left, 1 << 20))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+                except OSError as e:
+                    if not _is_disconnect(e):
+                        raise
+                    self.close_connection = True
+
         def _json(self, obj, code: int = 200):
             self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
@@ -656,7 +703,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     return self._send(200, (app.env.state / "ghost-folder.png").read_bytes(), "image/png")
                 # 图片缩略图由 <img> 加载，浏览器不会带自定义请求头：只有这一个接口允许把口令放在地址里
                 header_ok = self.headers.get("X-SB-Token") == token
-                query_ok = u.path == "/api/desk/attachment" and secrets.compare_digest(q.get("t", [""])[0], token)
+                query_ok = (u.path in ("/api/desk/attachment", "/api/desk/local-file")
+                            and secrets.compare_digest(q.get("t", [""])[0], token))
                 if not (header_ok or query_ok):
                     return self._json({"error": "页面已过期，请刷新"}, 403)
                 if u.path == "/api/state":
@@ -779,6 +827,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                         return self._json({"error": "不是对话台的附件"}, 404)
                     import mimetypes
                     return self._send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
+                if u.path == "/api/desk/local-file":
+                    return self._local_file(q)
                 if u.path == "/api/desk/native":
                     return self._json({"sessions": app.desk_native(q.get("cwd", [""])[0])})
                 if u.path == "/api/context-preview":
@@ -937,7 +987,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                         raise UserError(str(e).strip("'")) from None
                 elif act == "desk/send":
                     try:
-                        out.update(_desk_send(app.desk, b))
+                        # 手机端的请求由手机中转那一头代发，带着 X-SB-Mobile（sb/mobile.py）
+                        out.update(_desk_send(app.desk, b, "phone" if self.headers.get("X-SB-Mobile") else None))
                     except (ValueError, KeyError) as e:
                         raise UserError(str(e).strip("'")) from None
                 elif act in ("desk/rewind", "desk/rewind_undo"):
