@@ -532,6 +532,23 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     raise
                 self.close_connection = True
 
+        def _android_update(self, apk):
+            """手机自己更新用：android/build.py --publish 放进数据目录的最新安装包和它的版本号。"""
+            folder = app.env.state / "android-update"
+            try:
+                meta = json.loads((folder / "app.json").read_text("utf-8"))
+                if not isinstance(meta, dict) or type(meta.get("versionCode")) is not int:
+                    raise ValueError
+            except (OSError, ValueError):
+                return self._json({"versionCode": 0})
+            if not apk:
+                return self._json({k: meta.get(k) for k in ("versionCode", "versionName", "size", "sha256")})
+            try:
+                data = (folder / "app.apk").read_bytes()
+            except OSError:
+                return self._json({"error": "安装包不见了"}, 404)
+            return self._send(200, data, "application/vnd.android.package-archive")
+
         def _local_file(self, q):
             """对话里提到的本机文件：手机上点了就下载到手机，对话里的 ![图](路径) 也从这里取图。
             只读文件内容，不在电脑上打开、不执行。网页、SVG 这类文件按附件发，加上禁止执行脚本的限制。"""
@@ -829,6 +846,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     return self._send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
                 if u.path == "/api/desk/local-file":
                     return self._local_file(q)
+                if u.path in ("/api/app/android", "/api/app/android.apk"):
+                    return self._android_update(u.path.endswith(".apk"))
                 if u.path == "/api/desk/native":
                     return self._json({"sessions": app.desk_native(q.get("cwd", [""])[0])})
                 if u.path == "/api/context-preview":

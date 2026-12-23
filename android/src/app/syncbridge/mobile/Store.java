@@ -99,4 +99,12 @@ final class Store {
     static void set(Context c, String name, boolean value) {
         prefs(c).edit().putBoolean(name, value).apply();
     }
+
+    static long number(Context c, String name) {
+        return prefs(c).getLong(name, 0);
+    }
+
+    static void setNumber(Context c, String name, long value) {
+        prefs(c).edit().putLong(name, value).apply();
+    }
 }

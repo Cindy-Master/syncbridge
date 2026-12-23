@@ -101,7 +101,15 @@ public class SettingsActivity extends Activity {
             }
         });
         box.addView(unpair);
-        box.addView(text("版本 " + BuildFlags.VERSION, 12, pad));
+        Button update = button("检查更新");
+        update.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Updater.check(SettingsActivity.this, true);
+            }
+        });
+        box.addView(update);
+        box.addView(text("版本 " + BuildFlags.VERSION + "。新版本放在电脑上的同桥里，连上电脑时会问你要不要更新。", 12, pad));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         setContentView(scroll);
@@ -123,6 +131,12 @@ public class SettingsActivity extends Activity {
         view.setPadding(0, pad / 2, 0, 0);
         view.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return view;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Updater.resume(this);      // 从「允许安装应用」的设置回来，接着装
     }
 
     private Button button(String label) {

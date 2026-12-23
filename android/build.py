@@ -3,6 +3,9 @@
 
     python android/build.py            正式版：只连 https 的中转
     python android/build.py --debug    测试版：另外允许连本机 127.0.0.1，网页可调试
+    python android/build.py --publish  打好后放进电脑上同桥的数据目录（%LOCALAPPDATA%/SyncBridge/android-update），
+                                       手机连上电脑时就会提示更新，不用再把安装包传到手机上；
+                                       SB_ANDROID_PUBLISH 可以另指一个数据目录（测试用）
 
 要准备：
   JDK 11 以上        用 JAVA_HOME 或 SB_JAVA_HOME 指出来
@@ -79,17 +82,37 @@ def git(*args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--debug", action="store_true")
-    debug = parser.parse_args().debug
+    parser.add_argument("--publish", action="store_true")
+    args = parser.parse_args()
+    debug = args.debug
     java, (platform, tools) = find_java(), find_sdk()
     exe = ".exe" if os.name == "nt" else ""
     version = git("rev-parse", "--short", "HEAD") or "dev"
-    code = git("rev-list", "--count", "HEAD") or "1"
+    # 版本号按提交数递增，手机靠它判断电脑上的是不是更新的；SB_ANDROID_VERSION_CODE 可以指定（测试用）
+    code = os.environ.get("SB_ANDROID_VERSION_CODE") or git("rev-list", "--count", "HEAD") or "1"
     # 安卓的打包工具不认带中文的路径：在临时目录里干活，最后把安装包拷回来。SB_ANDROID_WORK 可以另指一个纯英文目录。
     work = tempfile.mkdtemp(prefix="sb-apk-", dir=os.environ.get("SB_ANDROID_WORK"))
     try:
-        build(Path(work), debug, java, platform, tools, exe, version, code)
+        apk = build(Path(work), debug, java, platform, tools, exe, version, code)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    if args.publish:
+        publish(apk, version, code)
+
+
+def publish(apk, version, code):
+    """放进电脑上同桥的数据目录：手机问 /api/app/android 就知道有新版本。先写好安装包再换说明，手机不会拿到半截的。"""
+    import json
+    state = Path(os.environ.get("SB_ANDROID_PUBLISH") or Path(os.environ["LOCALAPPDATA"]) / "SyncBridge")
+    target = state / "android-update"
+    target.mkdir(parents=True, exist_ok=True)
+    data = apk.read_bytes()
+    (target / "app.apk.tmp").write_bytes(data)
+    os.replace(target / "app.apk.tmp", target / "app.apk")
+    meta = {"versionCode": int(code), "versionName": version, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    (target / "app.json.tmp").write_text(json.dumps(meta), "utf-8")
+    os.replace(target / "app.json.tmp", target / "app.json")
+    print(f"已放进 {target}：版本 {version}（{code}），手机连上电脑时会提示更新")
 
 
 def build(OUT, debug, java, platform, tools, exe, version, code):
@@ -143,6 +166,7 @@ def build(OUT, debug, java, platform, tools, exe, version, code):
     DIST.mkdir(exist_ok=True)
     shutil.copy(OUT / name, DIST / name)
     print(f"好了：{DIST / name}（{(DIST / name).stat().st_size // 1024} KB）")
+    return DIST / name
 
 
 if __name__ == "__main__":

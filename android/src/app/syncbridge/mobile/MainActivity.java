@@ -199,6 +199,7 @@ public class MainActivity extends Activity implements Hub.Watcher {
                 : state == Link.ERROR ? "连不上服务器，正在重试…" : "正在连接电脑…";
         banner.setVisibility(text == null ? View.GONE : View.VISIBLE);
         if (text != null) banner.setText(text + "\n点这里打开手机设置");
+        if (state == Link.ONLINE) Updater.check(this, false);       // 连上电脑就问一次有没有新版本
         if (state == Link.ONLINE && (!loaded || reload)) {
             loaded = true;
             reload = false;
@@ -504,8 +505,18 @@ public class MainActivity extends Activity implements Hub.Watcher {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        Updater.resume(this);      // 从「允许安装应用」的设置回来，接着装
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (Updater.ACTION.equals(intent.getAction())) {
+            Updater.result(this, intent);
+            return;
+        }
         String thread = intent.getStringExtra("thread");
         if (thread == null || web == null) return;
         if (loaded) web.evaluateJavascript("openThread(" + Json.quote(thread) + ").catch(function(){})", null);
