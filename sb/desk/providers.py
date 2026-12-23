@@ -1127,10 +1127,13 @@ class ClaudeAdapter:
                                   cli_path=tool_prefs.exe("claude") or None,   # 工具接入页里指定了程序位置就用它
                                   permission_mode=_CLAUDE_MODES.get(job.tier, "default"), can_use_tool=can_use_tool,
                                   include_partial_messages=True, setting_sources=["user", "project", "local"],
-                                  # 不指定的话 SDK 给的是通用的「Claude agent」提示词，少了 Claude Code 自己的协作规则、
-                                  # 持久记忆怎么读写、压缩后怎么接着干这几段（2026-12-21 实测少约 3300 token）。
-                                  # 用户在同桥里用的就该是完整的 Claude Code。
-                                  system_prompt={"type": "preset", "preset": "claude_code"},
+                                  # Claude Code 自己的提示词（照 T3 Code：preset 加 append）。不给 append 时它第一句是
+                                  # 「You are a Claude agent, built on Anthropic's Claude Agent SDK.」；给了才是
+                                  # 「You are Claude Code, Anthropic's official CLI for Claude, running within the Claude
+                                  # Agent SDK.」。终端里那句（没有后半句）只在交互式终端里出现，经 SDK 起的进程拿不到
+                                  # （2026-12-22 截下三种启动方式发出的请求比对：别的段落一字不差）。
+                                  system_prompt={"type": "preset", "preset": "claude_code",
+                                                 "append": _SB_RUNTIME.format(harness="Claude Code")},
                                   # 主问题答完后接着等后台子代理；SDK 也靠它记着哪些消息还没答完
                                   wait_for_background_agents=True, **extra)
 
@@ -1619,6 +1622,14 @@ async def _with_images(prompt: str, images: list[dict], priority: str | None = N
     if uid:
         msg["uuid"] = uid       # 自己定编号：之后好查这条有没有被读到
     yield msg
+
+
+# 照 T3 Code 的 runtime_info（packages/provider-core/src/server/runtimeInstructions.ts）：告诉工具它在同桥里，
+# 提到、做出来的文件用完整路径写成链接，同桥才能让用户点开（在手机上就是下载到手机）。
+_SB_RUNTIME = ("<runtime_info>被问到时可以说：你是在同桥（SyncBridge）里、经由 {harness} 运行的；平时不用提。"
+               "提到或做出来的文件，用完整路径写成 Markdown 链接，例如 [http.py](C:\\项目\\src\\http.py)："
+               "用户在同桥里点一下就能打开，在手机上点一下就会下载到手机。图片可以用 ![说明](完整路径) 直接显示在对话里。"
+               "</runtime_info>")
 
 
 def _codex_inputs(text: str, attachments) -> list[dict]:
