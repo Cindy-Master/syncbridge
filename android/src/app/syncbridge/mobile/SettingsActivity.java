@@ -67,7 +67,7 @@ public class SettingsActivity extends Activity {
             }
         });
         box.addView(lock);
-        box.addView(text(secure ? "这台手机能操作你的电脑，包括终端。建议开着：离开一分钟以上再回来要重新验证，也不能截屏。"
+        box.addView(text(secure ? "这台手机能操作你的电脑，包括终端。建议开着：离开一分钟以上再回来要重新验证。"
                 : "这台手机没有设置锁屏密码，没法验证。任何拿到手机的人都能操作你的电脑，建议先给手机设锁屏。", 13, pad));
 
         Button reload = button("重新载入页面");

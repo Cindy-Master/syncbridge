@@ -434,14 +434,14 @@ public class MainActivity extends Activity implements Hub.Watcher {
         Hub.watch(this);
         Hub.start(this);
         state(Hub.state);
+        // 不禁截屏：用户要能截图（2026-12-22 用户要求去掉）
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         if (wantsLock()) {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);      // 最近任务里不留画面，也不能截屏
             if (!unlockedOnce || SystemClock.elapsedRealtime() - leftAt > 60_000) {
                 lock.setVisibility(View.VISIBLE);
                 prompt();
             }
         } else {
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
             lock.setVisibility(View.GONE);
         }
     }
