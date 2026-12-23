@@ -182,6 +182,13 @@ def _codex_usage(st, report):
     st["sink"].usage = _tokens(**counts, used=last.get("totalTokens"), window=report.get("modelContextWindow"))
 
 
+# Claude Code 每交出一条消息，开发包默认最多收 1 MB，超了这一轮就断（CLIJSONDecodeError）。
+# 实测超的都是「读了一张图」的工具结果：图片 base64 在结果里一份、在 tool_use_result 里又一份，
+# 一张手机截图就 1.1~1.3 MB（2026-12-21、12-23 实际用的时候各断过一次）。直接用 Claude Code 的终端没有这个上限，
+# 三个月里一百多条超过 1 MB 的图片结果都没事。读 PDF 一次能带好几页图，留足 64 MB；只有真遇到大消息才占这么多内存。
+_CLAUDE_MAX_MESSAGE = 64 * 1024 * 1024
+
+
 def _agent_title(text):
     """子代理卡片的标题：一行，最长 72 个字（T3 也是这样取：先任务说明，没有就取派活那段话）。"""
     if not isinstance(text, str):
@@ -803,7 +810,8 @@ class ClaudeAdapter:
         # 只取 initialize，不发 query，不加载工作区设置或挂接项目工具。
         with tempfile.TemporaryDirectory() as cwd:
             opts = ClaudeAgentOptions(cwd=cwd, setting_sources=[], cli_path=tool_prefs.exe("claude") or None,
-                                      extra_args={"no-session-persistence": None, "strict-mcp-config": None})
+                                      extra_args={"no-session-persistence": None, "strict-mcp-config": None},
+                                      max_buffer_size=_CLAUDE_MAX_MESSAGE)
             async with self._connect(ClaudeSDKClient(options=opts)) as client:
                 return (await client.get_server_info() or {}).get("models") or []
 
@@ -1172,6 +1180,7 @@ class ClaudeAdapter:
             extra["effort"] = job.effort
         return ClaudeAgentOptions(cwd=job.cwd, model=job.model or None, resume=job.native_id or None,
                                   cli_path=tool_prefs.exe("claude") or None,   # 工具接入页里指定了程序位置就用它
+                                  max_buffer_size=_CLAUDE_MAX_MESSAGE,         # 一张截图的工具结果就超过默认的 1 MB
                                   permission_mode=_CLAUDE_MODES.get(job.tier, "default"), can_use_tool=can_use_tool,
                                   include_partial_messages=True, setting_sources=["user", "project", "local"],
                                   # Claude Code 自己的提示词（照 T3 Code：preset 加 append）。不给 append 时它第一句是
