@@ -766,7 +766,8 @@ function childState(t){
   return t.waiting ? "等你确认" : t.running ? "进行中" : taskLabels[t.task_status] || "空闲";
 }
 function childLinks(t){
-  const kids = t.children || [];
+  // 取消了的子任务不在侧栏挂着、也不计数（还没真停下的照样列着）；要看它，从主对话里那张「派给 …」卡片点进去
+  const kids = (t.children || []).filter(c => !(c.kind === "delegate" && c.task_status === "cancelled" && !c.running && !c.waiting));
   if (!kids.length) return null;
   const tasks = kids.filter(c => c.kind === "delegate"), open = expandedChildren.has(t.id);
   const count = tasks.length ? "子任务 " + tasks.length + " · " + tasks.filter(c => c.running).length + " 个在跑" : "";
