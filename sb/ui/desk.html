@@ -381,7 +381,19 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 dialog::backdrop{background:#000a}
 dialog h3{margin:0 0 12px;font-size:16px}
 .pick{display:flex;gap:6px} .pick input{flex:1;min-width:0}
-.n-make{margin-top:8px} .n-make summary{cursor:pointer} .n-make>.muted{margin-top:6px} .n-make .pick{margin-top:4px}
+.proj-dlg{width:min(560px,calc(100% - 20px))} .proj-dlg #pj-q{width:100%;margin-top:4px}
+.pj-list{margin:8px 0;max-height:min(46vh,380px);overflow:auto;border:1px solid var(--line);border-radius:10px}
+.pj-row{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:left;border:none;border-radius:0;
+  border-bottom:1px solid var(--line);background:none;padding:9px 12px;cursor:pointer;min-width:0}
+.pj-row:last-child{border-bottom:none} .pj-row:hover,.pj-row:focus-visible{background:var(--hover,rgba(127,127,127,.12))}
+.pj-row b{font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pj-row small{color:var(--faint);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+.pj-row .now{color:var(--accent);font-size:12px;font-weight:500;margin-left:6px}
+.pj-empty{padding:12px;color:var(--sub)}
+.pj-acts{display:flex;gap:6px;flex-wrap:wrap} .pj-make,.pj-path{margin-top:10px} .pj-make .pick{margin-top:6px}
+.pj-where{align-items:center} .pj-where input{flex:1}
+.proj-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-weight:500}
+.crumb .proj.can{cursor:pointer} .crumb .proj.can:hover{color:var(--text);text-decoration:underline dotted}
 .dbar{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 .ns{display:flex;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
 .ns .p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -564,20 +576,18 @@ dialog h3{margin:0 0 12px;font-size:16px}
   <div class="dbar"><button id="rewind-cancel">取消</button></div>
 </dialog>
 <dialog id="d-link" aria-labelledby="link-title"><div id="link-body"></div><div class="dbar" id="link-bar"></div></dialog>
-<dialog id="d-new"><h3>新对话</h3>
-  <div class="small muted">项目目录（工具在这个目录里干活）</div>
-  <div class="pick" style="margin-top:4px"><input type="text" id="n-cwd" placeholder="C:\Users\...\项目"><button id="n-pick">选择文件夹</button></div>
-  <details id="n-make" class="small n-make"><summary>新建项目文件夹</summary>
-    <div class="muted">放在</div>
-    <div class="pick"><input type="text" id="n-parent" placeholder="C:\Users\...\放项目的文件夹"><button id="n-parent-pick">选择…</button></div>
-    <div class="muted">名字</div>
-    <div class="pick"><input type="text" id="n-name" maxlength="80" placeholder="比如：新网站"><button id="n-make-go">新建</button></div>
-    <div class="muted" id="n-make-hint">建好后初始化成 Git 仓库（快照和「从这里重来」要用），并填到上面的项目目录。</div>
-  </details>
-  <div id="n-recent" class="small recent" style="margin-top:8px;max-height:170px;overflow:auto"></div>
-  <div class="small muted" style="margin-top:12px">标题（可留空，默认用第一句话）</div>
-  <input type="text" id="n-title" style="width:100%;margin-top:4px">
-  <div class="dbar"><button id="n-no">取消</button><button class="primary" id="n-yes">开始</button></div>
+<dialog id="d-proj" class="proj-dlg"><h3 id="pj-title">在哪个项目里做？</h3>
+  <input type="text" id="pj-q" placeholder="找项目：名字或路径" autocomplete="off">
+  <div id="pj-list" class="pj-list"></div>
+  <div class="pj-acts"><button id="pj-pick">选择文件夹…</button><button id="pj-new">新建项目…</button>
+    <button id="pj-scratch" title="不放进任何项目：同桥建一个临时文件夹给这个对话用">不放进项目</button></div>
+  <div id="pj-make" class="pj-make" hidden>
+    <div class="pick"><input type="text" id="pj-name" maxlength="80" placeholder="新项目的名字，比如：新网站"><button class="primary" id="pj-make-go">新建</button></div>
+    <div class="pick pj-where"><span class="small muted">放在</span><input type="text" id="pj-parent" placeholder="C:\Users\...\放项目的文件夹"><button id="pj-parent-pick">选…</button></div>
+    <div class="small muted">建好就是一个空的 Git 仓库（每轮的快照和「从这里重来」要用）。</div>
+  </div>
+  <div class="pick pj-path"><input type="text" id="pj-path" placeholder="或者直接填文件夹的完整路径"><button id="pj-path-go">用这个</button></div>
+  <div class="dbar"><button id="pj-no">取消</button></div>
 </dialog>
 
 <dialog id="d-imp"><h3>导入已有对话</h3>
@@ -880,6 +890,7 @@ function threadMenu(t, x, y){
     ["稍后提醒…", () => snoozeMenu({thread},x,y)],
     t.snooze_until != null && ["叫醒", () => change("wake",{thread})],
     ["加入分组…", () => joinGroup(t)],
+    !t.kind && ["换项目文件夹…", async () => { if (cur?.id !== t.id) await openThread(t.id); moveProject(); }],
     t.group_id && ["移出分组", () => change("group_remove",{thread})],
     ["归档", () => doArchive(t), ICON.box, "bad"]
   ]);
@@ -898,7 +909,7 @@ async function joinGroup(t){
 function groupMenu(g,t,x,y){
   const body = {group_id:g.id};
   contextMenu(x,y,[
-    ["在这个分组里新开对话", () => newDialog(t.cwd,g)],
+    ["在这个分组里新开对话", () => newConversation(t.cwd, g)],
     ["改名", async () => {
       const name = control("rename-group"); name.value = g.name;
       if (await confirmAction("分组改名",name,"保存")) await change("group_rename",{...body,name:name.value});
@@ -1276,7 +1287,8 @@ async function openThread(id, refresh = false){
   $("top").hidden = $("cwrap").hidden = !!page;
   showDraft();
   $("t-pb").replaceWith(Object.assign(projBadge(cur.cwd), {id: "t-pb"}));
-  $("t-proj").textContent = base(cur.cwd); $("t-proj").title = cur.cwd;
+  $("t-proj").textContent = base(cur.cwd); $("t-proj").title = cur.kind ? cur.cwd : cur.cwd + "\n点这里换项目文件夹";
+  $("t-proj").classList.toggle("can", !cur.kind);
   $("t-title").textContent = cur.title || "（未命名）";
   projectDetails(cur);
   resetPanel();
@@ -3226,7 +3238,10 @@ function node(i, showWho = true, side = false){
       h("span", {class: "kind"}, d.browser ? "浏览器" : i.kind === "command" ? "命令" : "改文件"), h("span", {class: "cmd", title: label}, label), h("span", {class: "st " + i.status}, st)),
       h("pre", {}, out || "（没有输出）"));
   }
-  if (i.kind === "error") return h("div", {class: "err", "data-id": i.id}, `${NAMES[i.provider] || ""} 出错：${i.text}`);
+  if (i.kind === "error") return h("div", {class: "err", "data-id": i.id}, `${NAMES[i.provider] || ""} 出错：${i.text}`,
+    // 项目文件夹不在了：当场给这个对话换一个
+    i.data?.missing_cwd && cur && !cur.kind && cur.cwd === i.data.missing_cwd
+      ? h("div", {style: "margin-top:8px"}, h("button", {class: "primary", onclick: () => moveProject()}, "换个文件夹…")) : null);
   if (i.kind === "notice" && i.data?.forked_from) return h("div", {class: "note", "data-id": i.id}, i.text, " · ",
     h("a", {href: "#", onclick: async e => { e.preventDefault(); try { await openThread(i.data.forked_from.thread); } catch { toast("原对话找不到了"); } }}, "回原对话"));
   return h("div", {class: "note", "data-id": i.id}, i.text);
@@ -3441,6 +3456,15 @@ function selectingIn(el){
 document.addEventListener("selectionchange", () => {
   if (renderPending && !selectingIn($("col"))){ renderPending = false; renderAll(true); }
 });
+// 空对话：先看清楚在哪个项目里做，点一下就能换
+function emptyThread(){
+  if (!cur || cur.kind) return h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"), "中途可以随时在输入框右下角换工具。");
+  return h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"),
+    h("div", {}, "在 ", h("button", {class: "proj-chip", id: "proj-chip", title: cur.cwd, onclick: () => moveProject()},
+      ICON.folder(), isScratch(cur.cwd) ? "临时文件夹" : base(cur.cwd), " ▾"), " 里做"),
+    h("div", {class: "small muted", style: "margin-top:6px;overflow-wrap:anywhere"}, cur.cwd),
+    h("div", {class: "small muted", style: "margin-top:6px"}, "中途可以随时在输入框右下角换工具。"));
+}
 // ---------- 只画最近的若干轮 ----------
 // 上千条记录的对话整个画出来有两万多个节点：手机上重画一次要好几秒，滑动也跟着卡。
 // 所以只画最近的几轮，往上翻到头（或点顶上那一行）再接着画更早的；查找、跳到引用处时全部画出来。
@@ -3548,7 +3572,7 @@ function renderAll(keepScroll){
   // 等你确认、等你回答的卡片不拆下来重做：别的都换掉，它们留在原处（连焦点都不丢），新来的才新建
   for (const el of [...col.children]) if (!(el.dataset.ask && approvals.has(el.dataset.ask))) el.remove();
   const kept = new Set([...col.children].map(el => el.dataset.ask));
-  col.prepend(...(out.length ? out : [h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"), "中途可以随时在输入框右下角换工具。")]));
+  col.prepend(...(out.length ? out : [emptyThread()]));
   for (const a of approvals.values()) if (!kept.has(a.id)) col.append(askNode(a));
   col.classList.remove("switching");
   restoreOutputs(col);
@@ -4348,59 +4372,123 @@ async function pickInto(input){
     const r = await api("/api/pick", {}); if (r.path) input.value = r.path;
   } catch (e){ toast(e.message); }
 }
+// ---------- 项目：新对话放在哪、换项目文件夹（照 T3 Code：新对话直接在当前项目里开；要换再选） ----------
 // 新建项目放在哪：上次用过的；没有就用当前项目所在的那一层
 const PARENT_KEY = "sb-desk-project-parent";
 function parentOf(path){ const up = (path || "").replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, ""); return /^[A-Za-z]:/.test(up) ? (up.length === 2 ? up + "\\" : up) : ""; }
+// 临时文件夹是同桥自己建的：数据目录下的 scratch\<日期>-<时间>（见 Desk.scratch）
+const isScratch = p => /[\\/]scratch[\\/]\d{8}-\d{6}(?:-\d+)?[\\/]?$/i.test(p || "");
+// 最近用过的项目：按对话最近的动静排，再接上三家记录里出现过的；临时文件夹不算项目
+// 新建的、自己挑过的文件夹也记着（还没有对话用它时也在「最近」里）
+const PICKED_KEY = "sb-desk-projects-picked";
+function rememberProject(path){
+  try {
+    const old = JSON.parse(localStorage.getItem(PICKED_KEY) || "[]").filter(p => p !== path);
+    localStorage.setItem(PICKED_KEY, JSON.stringify([path, ...old].slice(0, 20)));
+  } catch {}
+}
+function pickedProjects(){ try { return JSON.parse(localStorage.getItem(PICKED_KEY) || "[]"); } catch { return []; } }
+async function projectList(){
+  const order = new Map();
+  for (const t of [...threads].sort((a, b) => (b.updated || 0) - (a.updated || 0))) if (t.cwd && !order.has(t.cwd)) order.set(t.cwd, t.updated || 0);
+  for (const p of [...pickedProjects(), ...await recentProjects()]) if (p && !order.has(p)) order.set(p, 0);
+  return [...order.keys()].filter(p => !isScratch(p)).map(path => ({path, name: base(path)}));
+}
+let projResolve = null, projCurrent = "";
+function chooseProject({title, current} = {}){
+  return new Promise(resolve => {
+    projResolve = resolve; projCurrent = current || "";
+    $("pj-title").textContent = title || "在哪个项目里做？";
+    $("pj-q").value = ""; $("pj-path").value = ""; $("pj-name").value = ""; $("pj-make").hidden = true;
+    $("pj-pick").hidden = $("pj-parent-pick").hidden = !!window.sbMobile;    // 手机上：选择窗口会弹在电脑屏幕上，不给
+    $("pj-parent").value = localStorage.getItem(PARENT_KEY) || parentOf(current || cur?.cwd || "");
+    $("d-proj").showModal();
+    paintProjects();
+    if (!window.sbMobile) $("pj-q").focus();
+  });
+}
+function finishProject(path){
+  const done = projResolve; projResolve = null;
+  if (path && !isScratch(path)) rememberProject(path);
+  if ($("d-proj").open) $("d-proj").close();
+  done?.(path || null);
+}
+$("d-proj").addEventListener("close", () => finishProject(null));
+async function paintProjects(){
+  const q = $("pj-q").value.trim().toLowerCase(), list = await projectList();
+  const rows = list.filter(p => !q || p.path.toLowerCase().includes(q)).slice(0, 60);
+  $("pj-list").replaceChildren(...(rows.length ? rows.map(p => h("button", {class: "pj-row", title: p.path, onclick: () => finishProject(p.path)},
+      h("b", {}, p.name, p.path === projCurrent ? h("span", {class: "now"}, "现在用的") : null), h("small", {}, p.path)))
+    : [h("div", {class: "pj-empty"}, q ? "没有找到，可以新建一个，或者在下面直接填路径" : "还没有用过的项目：选一个文件夹，或者新建一个")]));
+}
+$("pj-q").oninput = paintProjects;
+$("pj-q").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); $("pj-list").querySelector(".pj-row")?.click(); } };
+$("pj-no").onclick = () => finishProject(null);
+$("pj-pick").onclick = async () => {
+  const box = h("input", {value: projCurrent || cur?.cwd || ""});
+  await pickInto(box);
+  if (box.value && box.value !== (projCurrent || cur?.cwd || "")) finishProject(box.value);
+};
+$("pj-new").onclick = () => { $("pj-make").hidden = !$("pj-make").hidden; if (!$("pj-make").hidden) $("pj-name").focus(); };
+$("pj-parent-pick").onclick = () => pickInto($("pj-parent"));
 async function makeProject(){
-  const go = $("n-make-go"), parent = $("n-parent").value.trim(), name = $("n-name").value.trim();
+  const go = $("pj-make-go"), parent = $("pj-parent").value.trim(), name = $("pj-name").value.trim();
   go.disabled = true;
   try {
     const r = await api("/api/desk/new_project", {parent, name});
-    $("n-cwd").value = r.path;
     localStorage.setItem(PARENT_KEY, parent);
-    $("n-name").value = "";
-    $("n-make-hint").textContent = r.note || "已新建 " + r.path + "，是一个空的 Git 仓库。";
-    recent = null; fillRecent($("n-recent"), $("n-cwd"));
-    toast("已新建项目文件夹");
+    recent = null;
+    if (r.note) toast(r.note); else toast("新建好了：" + r.path);
+    finishProject(r.path);
   } catch (e){ toast(e.message); }
   finally { go.disabled = false; }
 }
-$("n-parent-pick").onclick = () => pickInto($("n-parent"));
-$("n-make-go").onclick = makeProject;
-$("n-name").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); makeProject(); } };
-let newGroup;
-function newDialog(cwd,group){
-  newGroup = group;
-  $("d-new").querySelector("h3").textContent = group ? "新对话 · " + group.name : "新对话";
-  $("n-cwd").value = cwd || ""; $("n-title").value = "";
-  $("n-make").open = false; $("n-name").value = "";
-  $("n-parent").value = localStorage.getItem(PARENT_KEY) || parentOf(cwd);
-  $("n-make-hint").textContent = "建好后初始化成 Git 仓库（快照和「从这里重来」要用），并填到上面的项目目录。";
-  $("d-new").showModal(); fillRecent($("n-recent"), $("n-cwd"));
+$("pj-make-go").onclick = makeProject;
+$("pj-name").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); makeProject(); } };
+$("pj-scratch").onclick = async () => { try { finishProject((await api("/api/desk/scratch", {})).path); } catch (e){ toast(e.message); } };
+$("pj-path-go").onclick = () => { const v = $("pj-path").value.trim(); if (v) finishProject(v); else toast("先填一个文件夹路径"); };
+$("pj-path").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); $("pj-path-go").click(); } };
+
+// 新对话：直接在当前项目里开（没有当前项目就用最近的；一个都没有才问），想换项目在空对话里点项目名
+async function newConversation(cwd, group){
+  let path = cwd || cur?.cwd;
+  if (isScratch(path)){ try { path = (await api("/api/desk/scratch", {})).path; } catch (e){ return toast(e.message); } }
+  path ||= (await projectList())[0]?.path;
+  if (!path) path = await chooseProject({title: "新对话放在哪个项目里？"});
+  if (!path) return;
+  try { await startThread(path, group); } catch (e){ toast(e.message); }
 }
-$("new").onclick = () => newDialog(cur?.cwd);
-$("n-pick").onclick = () => pickInto($("n-cwd"));
-$("n-no").onclick = () => $("d-new").close();
-$("n-yes").onclick = async () => {
-  try {
-    // 新对话沿用你上次调过的工具、模型、权限（含完全放开，用户 2026-12-20 定的）和思考等级；对方已不支持的那项退回默认
-    let last = {};
-    try { last = JSON.parse(localStorage.getItem("sb-desk-last") || "{}") || {}; } catch {}
-    const p = (P[last.provider]?.available && last.provider) || (P[sel.provider]?.available && sel.provider) || Object.values(P).find(x => x.available)?.id || "claude";
-    const same = p === last.provider, models = P[p]?.models || [];
-    // 上次用的这家用不了、换了一家时，用那家在工具接入页设的默认模型和思考等级
-    const def = P[p]?.defaults || {};
-    const model = same && models.some(m => m.id === last.model) ? last.model : (models.some(m => m.id === def.model) ? def.model : "");
-    const tierOk = id => id === "default" || (P[p]?.tiers || []).some(m => m.id === id && m.supported);
-    const mode = prefs.mode ? (tierOk(prefs.mode) ? prefs.mode : tierOk("ask") ? "ask" : "default")
-      : same && tierOk(last.mode) ? last.mode : "default";
-    const levels = models.find(m => model ? m.id === model : m.default)?.efforts || [];
-    const effort = same && levels.includes(last.effort) ? last.effort : (levels.includes(def.effort) ? def.effort : "");
-    const r = await api("/api/desk/create", {cwd: $("n-cwd").value, title: $("n-title").value, provider: p, group_id:newGroup?.id,
-                                             model, mode, effort});
-    $("d-new").close(); await openThread(r.thread.id); input.focus();
-  } catch (e){ toast(e.message); }
-};
+async function startThread(cwd, group){
+  // 新对话沿用你上次调过的工具、模型、权限（含完全放开，用户 2026-12-20 定的）和思考等级；对方已不支持的那项退回默认
+  let last = {};
+  try { last = JSON.parse(localStorage.getItem("sb-desk-last") || "{}") || {}; } catch {}
+  const p = (P[last.provider]?.available && last.provider) || (P[sel.provider]?.available && sel.provider) || Object.values(P).find(x => x.available)?.id || "claude";
+  const same = p === last.provider, models = P[p]?.models || [];
+  // 上次用的这家用不了、换了一家时，用那家在工具接入页设的默认模型和思考等级
+  const def = P[p]?.defaults || {};
+  const model = same && models.some(m => m.id === last.model) ? last.model : (models.some(m => m.id === def.model) ? def.model : "");
+  const tierOk = id => id === "default" || (P[p]?.tiers || []).some(m => m.id === id && m.supported);
+  const mode = prefs.mode ? (tierOk(prefs.mode) ? prefs.mode : tierOk("ask") ? "ask" : "default")
+    : same && tierOk(last.mode) ? last.mode : "default";
+  const levels = models.find(m => model ? m.id === model : m.default)?.efforts || [];
+  const effort = same && levels.includes(last.effort) ? last.effort : (levels.includes(def.effort) ? def.effort : "");
+  const r = await api("/api/desk/create", {cwd, title: "", provider: p, group_id: group?.id, model, mode, effort});
+  await openThread(r.thread.id); input.focus();
+}
+// 换项目文件夹：空对话里就是选项目；有内容的对话先说清楚会怎样
+async function moveProject(){
+  if (!cur || cur.kind) return;
+  if (running) return toast("这一轮做完再换");
+  const empty = !items.size, id = cur.id;
+  const to = await chooseProject({title: empty ? "在哪个项目里做？" : "给这个对话换一个文件夹", current: cur.cwd});
+  if (!to || cur?.id !== id || to === cur.cwd) return;
+  if (!empty && !await confirmAction("换到「" + base(to) + "」？",
+      h("div", {}, "之后的消息在 ", h("code", {}, to), " 里做，之前的对话会交给工具接着看。原来文件夹里的文件不动。"), "换过去")) return;
+  try { await api("/api/desk/move", {thread: id, cwd: to}); recent = null; loadThreads(); if (cur?.id === id) await openThread(id, true); }
+  catch (e){ toast(e.message); }
+}
+$("t-proj").onclick = () => { if (cur && !cur.kind) moveProject(); };
+$("new").onclick = () => newConversation();
 $("imp").onclick = async () => { $("i-cwd").value = cur?.cwd || ""; $("i-list").replaceChildren(); $("d-imp").showModal(); fillRecent($("i-recent"), $("i-cwd")); };
 $("i-pick").onclick = () => pickInto($("i-cwd"));
 $("i-no").onclick = () => $("d-imp").close();

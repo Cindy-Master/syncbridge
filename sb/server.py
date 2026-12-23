@@ -953,6 +953,20 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                         out.update(projects.create(b["parent"], b["name"]))
                     except ValueError as e:
                         raise UserError(str(e)) from None
+                elif act == "desk/move":      # 换项目文件夹；空对话就是选项目
+                    if self.headers.get("X-SB-Thread") is not None:     # 对话里的工具不能替用户换
+                        return self._json({"error": "只接受页面操作"}, 403)
+                    try:
+                        out["thread"] = app.desk.move(str(b.get("thread", "")), str(b.get("cwd", "")))
+                    except (KeyError, ValueError) as e:
+                        raise UserError(str(e).strip("'")) from None
+                elif act == "desk/scratch":   # 不放进项目：建一个临时文件夹
+                    if not self._terminal_origin_ok() or self.headers.get("X-SB-Thread") is not None:
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    try:
+                        out["path"] = app.desk.scratch()
+                    except ValueError as e:
+                        raise UserError(str(e)) from None
                 elif act == "desk/create":
                     cwd = _project_directory(b.get("cwd"))
                     try:

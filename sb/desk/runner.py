@@ -754,6 +754,45 @@ class Desk:
             return self.store.create_thread(cwd, title, provider, model, mode, group_id=group_id, effort=_effort_value(effort))
 
     @_writing
+    def move(self, tid: str, cwd: str) -> dict:
+        """把对话换到另一个项目文件夹（照 T3 Code 的 Move to project / Change project folder）：
+        之后的消息在新文件夹里做；各家原来的会话是在旧文件夹里开的，作废，下一轮把之前的记录交接过去。
+        旧文件夹里的文件不动。空对话（刚点了新对话还没说话）就是选项目。"""
+        path = os.path.normpath(str(cwd or "").strip().strip('"'))
+        if path.startswith("\\\\") or not os.path.isabs(path) or not os.path.isdir(path):
+            raise ValueError("要选本机上已有的文件夹")
+        with self.cond:
+            self._check_open()
+            t = self._active_thread(tid)
+            if t["kind"]:
+                raise ValueError("旁聊和子任务跟着主对话的项目走")
+            if tid in self.running:
+                raise ValueError("这一轮做完再换")
+            if os.path.normcase(os.path.normpath(t["cwd"])) == os.path.normcase(path):
+                return t
+            had = bool(self.store.items(tid))
+        self._release(tid)      # 开着的进程是在旧文件夹里起的
+        with self.cond:
+            self.store.move_thread(tid, path)
+            if had:
+                self._notice(tid, f"换到了「{Path(path).name or path}」（{path}）。之后在这里做，之前的对话会交给工具接着看；"
+                                  "原来文件夹里的文件没动。")
+            self._publish(tid, "reset", {})
+        return self.store.thread(tid)
+
+    def scratch(self) -> str:
+        """不放进项目的对话用的临时文件夹（照 T3 Code 的 No project：~/.t3/scratch/<日期>-…）。"""
+        root = self.state / "scratch"
+        for n in range(100):
+            target = root / (time.strftime("%Y%m%d-%H%M%S") + (f"-{n}" if n else ""))
+            try:
+                target.mkdir(parents=True)
+                return str(target)
+            except FileExistsError:
+                continue
+        raise ValueError("建不了临时文件夹")
+
+    @_writing
     def send_multi(self, cwd, text, models, mode="default", *, confirm=False, effort=""):
         """预检所有目标，先建齐工作区，最后才允许任何模型开始写文件。"""
         text = (text or "").strip()
@@ -2256,10 +2295,11 @@ class Desk:
                 if cwd and not os.path.isdir(cwd):
                     # 各家在不存在的目录里启动时报的错都不一样（例如 WinError 267「目录名称无效」），直接说清楚
                     gone = (f"这个对话的项目目录不在了：{cwd}\n它可能被移走、改名或删除了（删除的话先看看回收站）。"
-                            "把它放回原处就能接着用；同桥不能给已有的对话换目录。")
+                            "把它放回原处就能接着用，也可以给这个对话换一个文件夹。")
                 else:
                     gone = ""
-                it = self.store.add_item(tid, "error", gone or (sink.mcp_error or sink.clean(str(error)))[:4000], None, provider, model)
+                it = self.store.add_item(tid, "error", gone or (sink.mcp_error or sink.clean(str(error)))[:4000],
+                                         {"missing_cwd": cwd} if gone else None, provider, model)
                 self._publish(tid, "item", it)
             state = "stopped" if stopped else ("error" if error else "done")
             turn.update(state=state, ended=time.time())

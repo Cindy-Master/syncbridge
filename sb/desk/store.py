@@ -385,6 +385,13 @@ class Store:
                                 SELECT ? UNION SELECT t.id FROM threads t JOIN family f ON t.parent_id=f.id)
                             UPDATE threads SET archived=? WHERE id IN family""", (tid, int(on)))
 
+    def move_thread(self, tid, cwd):
+        """换项目文件夹：各家的原生会话是在原来的文件夹里开的，一起作废（下一轮按历史交接）。"""
+        with self.lock, self.db:
+            self.db.execute("UPDATE threads SET cwd=?, project_root=NULL WHERE id=?", (cwd, tid))
+            self.db.execute("DELETE FROM provider_threads WHERE thread_id=?", (tid,))
+            self.db.execute("DELETE FROM rewinds WHERE thread_id=?", (tid,))
+
     def clear_session(self, tid):
         # 旧的撤销凭据也能恢复原生会话，必须与分隔线一起提交。
         with self.lock, self.db:
