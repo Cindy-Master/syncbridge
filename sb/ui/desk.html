@@ -255,6 +255,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 #side-list button .pn,.child-link{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .child-toggle,.child-link{display:block;font-size:12px;color:var(--sub);text-align:left;max-width:100%;padding:4px 6px}
 .child-link{margin-left:8px;border-left:2px solid var(--line);max-width:calc(100% - 8px)}
+.child-link{display:flex;gap:6px;align-items:center;width:calc(100% - 8px)} .child-link .cl-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.child-link .cl-s,.child-link .cl-i{flex:none} .child-link.live .cl-s{color:var(--accent)} .child-link .cl-i svg{width:13px;height:13px;vertical-align:-2px}
 .task-card{display:flex;align-items:center;gap:8px;max-width:100%;text-align:left;margin:12px 0;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);overflow-wrap:anywhere}
 .task-card:hover,.task-card.pending{border-color:var(--accent);background:var(--accent-weak)}
 .task-card .state{white-space:nowrap;color:var(--sub)}
@@ -774,10 +776,16 @@ function childLinks(t){
       if (open) expandedChildren.delete(t.id); else expandedChildren.add(t.id);
       renderList();
     }}, open ? "▾ " : "▸ ", [count, side ? "旁聊 " + side : ""].filter(Boolean).join(" · ")),
-    open ? kids.map(c => h("button", {class:"ghost child-link", title:c.title, "data-child":c.id, onclick:async () => {
-      if (cur?.id !== t.id || page) await openThread(t.id);
-      if (cur?.id === t.id) setPanel(true, {kind:"side", id:c.id});
-    }}, (c.kind === "delegate" ? NAMES[c.provider] : "旁聊") + " · " + c.title + " · " + childState(c))) : null);
+    // 状态单独放右边、标题放不下打省略号：原来状态接在标题后面，侧栏一窄就和标题后半截一起被裁掉，
+    // 「某某训练」和「某某训练（第二版）」看着一样、哪个在跑也看不出（2026-12-22 用户截图）。在跑的排前面。
+    open ? [...kids.filter(c => c.running || c.waiting), ...kids.filter(c => !(c.running || c.waiting))].map(c => {
+      const name = (c.kind === "delegate" ? NAMES[c.provider] : "旁聊") + " · " + c.title, state = childState(c);
+      const who = c.kind === "delegate" ? h("span", {class:"cl-i", "aria-label":NAMES[c.provider]}, picon(c.provider)) : h("span", {class:"cl-i"}, "旁聊");
+      return h("button", {class:"ghost child-link" + (c.running || c.waiting ? " live" : ""), title:name + " · " + state, "data-child":c.id, onclick:async () => {
+        if (cur?.id !== t.id || page) await openThread(t.id);
+        if (cur?.id === t.id) setPanel(true, {kind:"side", id:c.id});
+      }}, who, h("span", {class:"cl-t"}, c.title), h("span", {class:"cl-s"}, state));
+    }) : null);
 }
 function row(t, section){
   const drag = section !== "pinned" ? {} : {
