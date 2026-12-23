@@ -66,6 +66,9 @@ public class MainActivity extends Activity implements Hub.Watcher {
 
     private WebView web;
     private TextView banner;
+    // 打开时先挡在页面前面：连电脑、取页面这几秒原来是一整片白屏。页面画出对话列表后叫 SBNative.ready() 收起
+    private LinearLayout loading;
+    private TextView loadingText;
     private LinearLayout lock;
     private boolean loaded, asking;
     private String wanted;
@@ -94,6 +97,27 @@ public class MainActivity extends Activity implements Hub.Watcher {
         web = new WebView(this);
         web.setBackgroundColor(back);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        loading = new LinearLayout(this);
+        loading.setOrientation(LinearLayout.VERTICAL);
+        loading.setGravity(Gravity.CENTER);
+        loading.setBackgroundColor(back);
+        TextView name = new TextView(this);
+        name.setText("同桥");
+        name.setTextColor(fore);
+        name.setTextSize(24);
+        name.setGravity(Gravity.CENTER);
+        loading.addView(name);
+        android.widget.ProgressBar spin = new android.widget.ProgressBar(this);
+        spin.setIndeterminate(true);
+        spin.setPadding(0, dp(20), 0, dp(14));
+        loading.addView(spin, new LinearLayout.LayoutParams(dp(64), dp(98)));
+        loadingText = new TextView(this);
+        loadingText.setText("正在连接电脑…");
+        loadingText.setTextColor(night ? Color.rgb(160, 160, 170) : Color.rgb(110, 110, 120));
+        loadingText.setTextSize(14);
+        loadingText.setGravity(Gravity.CENTER);
+        loading.addView(loadingText);
+        root.addView(loading, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         banner = new TextView(this);
         banner.setTextColor(fore);
         banner.setBackgroundColor(night ? Color.rgb(58, 42, 12) : Color.rgb(253, 240, 216));
@@ -199,13 +223,28 @@ public class MainActivity extends Activity implements Hub.Watcher {
                 : state == Link.ERROR ? "连不上服务器，正在重试…" : "正在连接电脑…";
         banner.setVisibility(text == null ? View.GONE : View.VISIBLE);
         if (text != null) banner.setText(text + "\n点这里打开手机设置");
+        if (loading.getVisibility() == View.VISIBLE) loadingText.setText(text == null ? "正在打开对话台…" : text);
         if (state == Link.ONLINE) Updater.check(this, false);       // 连上电脑就问一次有没有新版本
         if (state == Link.ONLINE && (!loaded || reload)) {
             loaded = true;
             reload = false;
+            showLoading("正在打开对话台…");
             web.loadUrl(ORIGIN + "/" + (wanted == null ? "" : "?thread=" + Uri.encode(wanted)));
             wanted = null;
         }
+    }
+
+    private final Runnable hideLoading = new Runnable() {
+        @Override
+        public void run() {
+            loading.setVisibility(View.GONE);
+        }
+    };
+
+    private void showLoading(String text) {
+        web.removeCallbacks(hideLoading);
+        loadingText.setText(text);
+        loading.setVisibility(View.VISIBLE);
     }
 
     void unpair() {
@@ -251,6 +290,12 @@ public class MainActivity extends Activity implements Hub.Watcher {
             calls.remove(id);
             String body = bodies.remove(id);
             return body == null ? "" : body;
+        }
+
+        /** 页面画出对话列表（或要打开的那个对话）了：收起打开时的等待画面。 */
+        @JavascriptInterface
+        public void ready() {
+            runOnUiThread(hideLoading);
         }
 
         @JavascriptInterface
@@ -387,6 +432,18 @@ public class MainActivity extends Activity implements Hub.Watcher {
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
             bodies.clear();
             calls.clear();
+        }
+
+        /** 页面文件到了。新页面会自己说画好了（SBNative.ready）；旧版电脑上的页面不会说，就现在收起。最多等 10 秒。 */
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            view.evaluateJavascript("!!window.SB_SAYS_READY", new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    if (!"true".equals(value)) hideLoading.run();
+                    else web.postDelayed(hideLoading, 10_000);
+                }
+            });
         }
 
         /** 页面、脚本、图片这些浏览器自己发起的读取。除了发往电脑的，一律不放行。 */
