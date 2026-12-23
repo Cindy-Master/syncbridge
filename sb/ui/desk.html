@@ -59,8 +59,9 @@ input[type=text]:focus{border-color:var(--accent)}
 .th.drop-target{box-shadow:inset 0 2px var(--accent)}
 .wake-label{color:var(--accent);font-size:12px;margin-top:3px}
 .cmenu{max-height:calc(100vh - 16px);overflow:auto}
-.subagent{border:1px solid var(--line);border-radius:10px;padding:9px 13px;margin:10px 0}
-.subagent>summary{cursor:pointer;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+.subagent{border:1px solid var(--line);border-radius:10px;padding:6px 12px;margin:6px 0}
+.subagent>summary{cursor:pointer;font-size:13px;overflow-wrap:anywhere;line-height:1.5}
+.subagent>summary .sa-t{color:var(--text)} .subagent>summary .sa-m{color:var(--sub);margin-left:8px;font-size:12px}
 #text::placeholder{color:var(--faint)}
 .sec-h{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--faint);padding:10px 10px 4px}
 .hov{display:none;align-items:center} .th:hover .hov{display:flex} .th:hover .l1 .stat{display:none}
@@ -2396,17 +2397,38 @@ function md(src){
 
 // ---------- 一轮做完：工作过程收成「干了多久」，只露最后的回复（规则读的是 T3 的做法，自己重写） ----------
 const expanded = new Set();   // 展开了的轮（按这一轮用户消息的编号）
-// 只合并相邻的步骤。保留每一条原始消息及编号，引用仍能跳到具体回复。
+// 卡片标题：派活时的那句任务说明；以前的记录没存它，就写它干的第一件事（照原文，不猜是哪个派活）
+function agentHead(card){
+  const first = card.steps.find(x => x.kind === "assistant" && x.text?.trim()) || card.steps.find(x => x.text?.trim());   // 先它自己说的第一句，没有再用命令
+  const line = (card.agent.title || first?.text || "").trim().split("\n")[0];
+  const title = line ? (line.length > 72 ? line.slice(0, 69) + "…" : line) : (card.agent.name || card.agent.id);
+  const state = card.steps.some(x => x.status === "running") ? "进行中" : card.steps.some(x => x.status === "error") ? "有出错" : "";
+  return {title, state};
+}
+// 同一轮里同一个子代理只有一张卡片，放在它第一次出现的地方，后面的步骤都收进来。
+// 原来只合并挨着的步骤：几个子代理同时干活时步骤是交错来的，6 个子代理 788 步被切成了 328 张卡（2026-12-22 实测）。
+// 每一条原始消息和编号都留着，引用仍能跳到具体回复。
+// 子代理的类型名；没带上类型（名字就是内部编号，像 toolu_01…）就不写
+const agentKind = a => a.name && a.name !== a.id ? a.name : "";
 function agentCards(list){
   const result = [];
+  let open = new Map();
+  const known = new Map();     // 同一对话前面认得的：后台接着跑的那几轮常常只带编号
   for (const i of list){
+    if (i.kind === "user" && !i.data?.subagent && !i.data?.steer) open = new Map();      // 新的一轮
     const agent = i.data?.subagent;
     if (!agent?.id || needsAttention(i)){ result.push(i); continue; }
-    let card = result.at(-1);
-    if (!card?.steps || card.provider !== i.provider || card.agent.id !== agent.id){
+    const key = i.provider + "\n" + agent.id;
+    let card = open.get(key);
+    if (!card){
       card = {kind:"subagent",agent,provider:i.provider,id:i.id,steps:[]};
+      open.set(key, card);
       result.push(card);
     }
+    const best = known.get(key) || {};
+    card.agent = {...card.agent, name: agentKind(card.agent) || agentKind(agent) || best.name || card.agent.name,
+                  title: card.agent.title || agent.title || best.title};
+    known.set(key, {name: agentKind(card.agent) ? card.agent.name : undefined, title: card.agent.title});
     card.steps.push(i);
   }
   return result;
@@ -3247,8 +3269,10 @@ setInterval(paintLive, 1000);
 // ---------- 渲染 ----------
 function node(i, showWho = true, side = false){
   if (i.steps){
+    const {title, state} = agentHead(i);
     return h("details",{class:"subagent","data-card":i.id},
-      h("summary",{},"子代理 · " + (i.agent.name || i.agent.id) + " · " + i.steps.length + " 步"),
+      h("summary",{}, h("span", {class:"sa-t"}, title),
+        h("span", {class:"sa-m"}, "子代理 · " + (agentKind(i.agent) ? agentKind(i.agent) + " · " : "") + i.steps.length + " 步" + (state ? " · " + state : ""))),
       ...i.steps.map(step => node(step,false,true)));
   }
   if (i.kind === "notice" && i.data?.tasks) return taskCard(i);

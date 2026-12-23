@@ -182,12 +182,21 @@ def _codex_usage(st, report):
     st["sink"].usage = _tokens(**counts, used=last.get("totalTokens"), window=report.get("modelContextWindow"))
 
 
+def _agent_title(text):
+    """子代理卡片的标题：一行，最长 72 个字（T3 也是这样取：先任务说明，没有就取派活那段话）。"""
+    if not isinstance(text, str):
+        return None
+    line = next((x.strip() for x in text.splitlines() if x.strip()), "")
+    return (line[:69] + "…") if len(line) > 72 else (line or None)
+
+
 class _SubagentSink:
     """只写入主对话。原生子代理没有独立的发送、授权或会话入口。"""
 
-    def __init__(self, sink, agent_id, name):
+    def __init__(self, sink, agent_id, name, title=None):
         self.sink = sink
-        self.data = {"subagent": {"id": agent_id, "name": name or agent_id}}
+        # title：派活时那句任务说明（Claude 的 Agent 工具的 description），卡片上用它当标题；name 是子代理的类型
+        self.data = {"subagent": {"id": agent_id, "name": name or agent_id, **({"title": title} if title else {})}}
         self.prefix = f"sub:{agent_id}:"
 
     def item(self, key, kind, text=None, data=None, status="done"):
@@ -476,6 +485,7 @@ class _Kept:
         self.answered = False       # 手上这一轮出过结果了
         self.job_frames = 0         # 手上这一轮读到了几条消息
         self.names, self.parents, self.mcp_calls = {}, {}, {}
+        self.titles = {}            # 子代理的任务说明（Agent 工具调用的编号 → description，没有就取派活那段话的开头）
         self.loop = self.client = self.received = self.trace = None
         self.suggest_on = lambda: False
         job.kept = self
@@ -1067,7 +1077,7 @@ class ClaudeAdapter:
     def _launch(self, kept, job):
         """这个进程的启动设置。确认和归属这些回调不绑在某一轮上：进程会跨好几轮。"""
         from claude_agent_sdk import ClaudeAgentOptions, PermissionResultAllow, PermissionResultDeny
-        names, parents = kept.names, kept.parents
+        names, parents, titles = kept.names, kept.parents, kept.titles
         mcp, attachments = job.mcp, job.attachments
 
         async def can_use_tool(tool, args, context):
@@ -1076,7 +1086,7 @@ class ClaudeAdapter:
                 return PermissionResultDeny(message="对话台没有在看这一轮", interrupt=False)
 
             def agent_sink(parent):
-                return _SubagentSink(sink, parent, names.get(parent)) if parent else sink
+                return _SubagentSink(sink, parent, names.get(parent), titles.get(parent)) if parent else sink
 
             req = {"tool": tool, "title": getattr(context, "title", None) or tool,
                    "detail": _tool_detail(tool, args), "reason": getattr(context, "decision_reason", None) or ""}
@@ -1350,7 +1360,7 @@ class ClaudeAdapter:
         kept.steers.clear()
         kept.front.clear()
         kept.received.clear()
-        names, parents, mcp_calls = kept.names, kept.parents, kept.mcp_calls
+        names, parents, mcp_calls, titles = kept.names, kept.parents, kept.mcp_calls, kept.titles
         if not job.wake and job.model != kept.model:
             try:    # 换模型：在开着的进程上直接切，后台的活不受影响
                 await client.set_model(job.model or None)
@@ -1383,7 +1393,7 @@ class ClaudeAdapter:
             prompt = f"[同桥提示：{lost}。需要的话重新启动它们。]\n\n{prompt}"
 
         def agent_sink(parent):
-            return _SubagentSink(sink, parent, names.get(parent)) if parent else sink
+            return _SubagentSink(sink, parent, names.get(parent), titles.get(parent)) if parent else sink
 
         session = kept.native or ""
         error = None
@@ -1457,6 +1467,7 @@ class ClaudeAdapter:
                         tool_id = msg.data.get("tool_use_id")
                         if tool_id and msg.data.get("task_id"):
                             names[msg.data["task_id"]] = names.get(tool_id) or msg.data.get("description")
+                            titles[msg.data["task_id"]] = titles.get(tool_id) or _agent_title(msg.data.get("description"))
                     session = (msg.data or {}).get("session_id") or session
                     if msg.subtype == "init" and "slash_commands" in msg.data:
                         rows = command_rows(msg.data["slash_commands"])
@@ -1509,6 +1520,9 @@ class ClaudeAdapter:
                             if block.name in ("Agent", "Task"):
                                 names[block.id] = (block.input.get("name") or block.input.get("subagent_type")
                                                    or block.input.get("description") or block.name)
+                                title = _agent_title(block.input.get("description")) or _agent_title(block.input.get("prompt"))
+                                if title:
+                                    titles[block.id] = title
                                 if not parent and not block.input.get("run_in_background"):
                                     kept.front.add(block.id)
                             if block.name == "ScheduleWakeup":      # 最长一小时后回来；进程关了就没人叫它了
