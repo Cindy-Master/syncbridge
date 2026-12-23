@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 
 from . import handoff, tool_prefs
-from .providers import _LABELS, _RpcAdapter, _RpcError, _servers, _tier_rows, _tokens, command_rows, normalize_mode
+from .providers import _LABELS, _RpcAdapter, _RpcError, _servers, _tier_rows, _tokens, command_rows, normalize_mode, task_list
 
 _MISSING = "没装 Antigravity 命令行版 agy"
 _LOGIN = "Antigravity 命令行还没登录：在终端运行 agy login"
@@ -239,6 +239,9 @@ class _Turn:
             self.sink.usage = _tokens(used=update.get("used"), window=update.get("size"))
         elif event == "compaction_update" and update.get("status") == "completed":
             self.compacted = True
+        elif event == "plan":       # ACP 的任务清单：每次都是整张（Antigravity、DeepSeek Harness）
+            task_list(self.sink, "plan", [{"text": e.get("content"), "status": {"completed": "completed", "in_progress": "running"}.get(e.get("status"), "pending")}
+                                          for e in update.get("entries") or [] if isinstance(e, dict)])
         elif event == "agent_message_chunk":
             block = update.get("content") or {}
             if block.get("type") == "text" and block.get("text"):
@@ -250,6 +253,14 @@ class _Turn:
             # 后续消息可能只有状态，没有工具名、路径或命令。
             call = self.tools.setdefault(key, {})
             call.update({k: v for k, v in update.items() if v is not None})
+            steps = (call.get("rawInput") or {}).get("steps") if isinstance(call.get("rawInput"), dict) else None
+            if str(call.get("title") or "").endswith("update_steps") and isinstance(steps, list):
+                # Antigravity 的任务清单是一个工具（update_steps，每次带整张步骤表；2026-12-22 实测），
+                # 以前在对话里只显示成一行空的「Run update_steps」。画成清单卡片，不再当成命令
+                task_list(self.sink, "plan", [{"text": x.get("title"), "status": {"done": "completed", "completed": "completed",
+                                                                                   "in_progress": "running"}.get(x.get("status"), "pending")}
+                                              for x in steps if isinstance(x, dict)])
+                return
             edit, paths, command = self.tool_info(call)
             if edit:
                 call["kind"] = "edit"

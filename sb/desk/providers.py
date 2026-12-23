@@ -1478,6 +1478,11 @@ class ClaudeAdapter:
                                 kept.wake_until = max(kept.wake_until, time.monotonic() + 3700)
                             elif block.name == "CronCreate":
                                 kept.wake_until = max(kept.wake_until, time.monotonic() + _KEEP_MAX_PIN)
+                            if block.name == "TodoWrite" and isinstance(block.input.get("todos"), list):
+                                # 有任务清单工具的 Claude Code 版本（照 T3 Code）：主线程的清单画成一张卡片
+                                task_list(target, "plan:todo" if not parent else f"plan:todo:{parent}",
+                                          [{"text": t.get("content"), "status": {"completed": "completed", "in_progress": "running"}.get(t.get("status"), "pending")}
+                                           for t in block.input["todos"] if isinstance(t, dict)])
                             kind = "file_change" if block.name in FILE_TOOLS else "command"
                             data = {"tool": block.name}
                             if kind == "file_change":
@@ -1635,6 +1640,19 @@ _SB_RUNTIME = ("<runtime_info>被问到时可以说：你是在同桥（SyncBrid
                "提到或做出来的文件，用完整路径写成 Markdown 链接，例如 [http.py](C:\\项目\\src\\http.py)："
                "用户在同桥里点一下就能打开，在手机上点一下就会下载到手机。图片可以用 ![说明](完整路径) 直接显示在对话里。"
                "</runtime_info>")
+
+
+def task_list(sink, key, steps, explanation=""):
+    """工具自己列的任务清单（Codex 的 turn/plan/updated、ACP 的 plan、Claude 的 TodoWrite）：每次都是整张，
+    同一个 key 原地更新成一张卡片。照 T3 Code 的 todo_list：步骤 + 状态（还没做 / 正在做 / 做完了）。"""
+    rows = [{"text": str(s.get("text") or "").strip()[:500] or f"第 {n + 1} 步",
+             "status": s.get("status") if s.get("status") in ("pending", "running", "completed") else "pending"}
+            for n, s in enumerate(steps or []) if isinstance(s, dict)][:100]
+    if not rows:
+        return
+    done = sum(1 for r in rows if r["status"] == "completed")
+    sink.item(key, "notice", f"任务清单 {done}/{len(rows)}",
+              {"tasks": {"steps": rows, **({"explanation": str(explanation)[:2000]} if explanation else {})}}, "done")
 
 
 def _reminder(context: str) -> str:
@@ -1957,6 +1975,7 @@ _CODEX_BUFFER = 2000        # 两轮之间最多先记下多少条通知
 # 两轮之间到了这几种条目，就是它自己又在干活，或者后台的活有了结果
 _CODEX_SHOWN = frozenset({"agentMessage", "commandExecution", "mcpToolCall", "fileChange"})
 _CODEX_KEPT = frozenset({"turn/started", "turn/completed", "error", "thread/tokenUsage/updated", "thread/compacted",
+                         "turn/plan/updated",
                          "item/started", "item/completed", "item/agentMessage/delta",
                          "item/commandExecution/outputDelta"})
 _CODEX_DELTAS = ("item/agentMessage/delta", "item/commandExecution/outputDelta")
@@ -2545,6 +2564,10 @@ class CodexAdapter(_RpcAdapter):
                 _codex_usage(st, p.get("tokenUsage"))
         elif method == "thread/compacted":
             st["compacted"] = True
+        elif method == "turn/plan/updated":      # Codex 的 update_plan：它自己列的任务清单（照 T3 Code）
+            task_list(sink, "plan:" + str(p.get("turnId") or st.get("turn_id") or ""),
+                      [{"text": s.get("step"), "status": {"completed": "completed", "inProgress": "running"}.get(s.get("status"), "pending")}
+                       for s in p.get("plan") or [] if isinstance(s, dict)], p.get("explanation") or "")
         elif method == "turn/started":
             st["turn_id"] = (p.get("turn") or {}).get("id") or st.get("turn_id")
         elif method in ("item/started", "item/completed"):

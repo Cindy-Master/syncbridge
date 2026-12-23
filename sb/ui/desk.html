@@ -172,6 +172,17 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .md a{color:var(--accent);text-decoration:none} .md a:hover{text-decoration:underline}
 .md .lnk{color:var(--accent)}
 .md a.lnk{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.tasks{border:1px solid var(--line);border-radius:12px;margin:10px 0;padding:8px 14px;background:var(--card);font-size:13.5px}
+.tasks>summary{cursor:pointer;color:var(--sub);display:flex;gap:8px;align-items:baseline;list-style:none}
+.tasks>summary::-webkit-details-marker{display:none}
+.tasks>summary b{color:var(--text);font-weight:600}
+.tasks .cur{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tasks ol{list-style:none;margin:8px 0 2px;padding:0}
+.tasks li{display:flex;gap:8px;padding:3px 0;line-height:1.5}
+.tasks li .mk{flex:none;width:1.2em;text-align:center;color:var(--faint)}
+.tasks li.completed{color:var(--sub)} .tasks li.completed .mk{color:var(--ok)}
+.tasks li.running{font-weight:600} .tasks li.running .mk{color:var(--accent)}
+.tasks .why{color:var(--sub);margin:4px 0 2px}
 .md img.limg{display:block;max-width:100%;max-height:60vh;margin:8px 0;border-radius:8px;border:1px solid var(--line);cursor:pointer}
 .phone .md a.lnk.file::before{content:"⬇ ";text-decoration:none;display:inline-block}
 #d-link{width:min(520px,calc(100% - 40px));padding:18px 20px}
@@ -2392,7 +2403,7 @@ function visibleItems(list, busy, mode){
       if (answer) keep.add(answer);
       answer = null;
       keep.add(i);
-    } else if (needsAttention(i)) keep.add(i);
+    } else if (needsAttention(i) || i.data?.tasks) keep.add(i);     // 任务清单在极简模式里也留着
     else if (!i.data?.subagent && i.kind === "assistant" && i.status === "done" && i.text?.trim()) answer = i;
   }
   if (!busy && answer) keep.add(answer);
@@ -3159,6 +3170,17 @@ function renderReviews(){
 function liveLabel(start){
   return (["hidden","zen"].includes(prefs.tools) ? "在想…" : "正在干活") + " · " + dur(Date.now() / 1000 - start);
 }
+// 工具自己列的任务清单（Codex 的计划、Antigravity 的 plan、Claude 的 TodoWrite）：一张卡片，原地更新
+function taskCard(i){
+  const steps = i.data.tasks.steps || [], done = steps.filter(x => x.status === "completed").length;
+  const now = steps.find(x => x.status === "running") || steps.find(x => x.status === "pending");
+  return h("details", {class: "tasks", "data-id": i.id, open: done < steps.length},
+    h("summary", {}, h("b", {}, "任务清单"), h("span", {}, done + "/" + steps.length),
+      h("span", {class: "cur"}, now ? (now.status === "running" ? "正在：" : "接下来：") + now.text : "全部做完了")),
+    h("ol", {}, ...steps.map(x => h("li", {class: x.status}, h("span", {class: "mk"}, x.status === "completed" ? "✓" : x.status === "running" ? "◉" : "○"),
+      h("span", {}, x.text)))),
+    i.data.tasks.explanation ? h("div", {class: "why"}, i.data.tasks.explanation) : null);
+}
 function liveRow(user){
   return h("div", {class: "live", id: "live", "data-start": String(user ? user.created : Date.now() / 1000)}, h("span", {class: "dot"}),
     h("span", {id: "live-t"}, liveLabel(user?.created ?? Date.now() / 1000)));
@@ -3172,6 +3194,7 @@ function node(i, showWho = true, side = false){
       h("summary",{},"子代理 · " + (i.agent.name || i.agent.id) + " · " + i.steps.length + " 步"),
       ...i.steps.map(step => node(step,false,true)));
   }
+  if (i.kind === "notice" && i.data?.tasks) return taskCard(i);
   if (i.kind === "notice" && i.data?.child_id){
     const state = i.data.task_status;
     return h("button", {class:"task-card " + (state || (i.data.pending ? "pending" : "resolved")),
