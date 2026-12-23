@@ -4454,7 +4454,9 @@ $("pj-path").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.prev
 async function newConversation(cwd, group){
   let path = cwd || cur?.cwd;
   if (isScratch(path)){ try { path = (await api("/api/desk/scratch", {})).path; } catch (e){ return toast(e.message); } }
-  path ||= (await projectList())[0]?.path;
+  // 只自动用同桥里用过、或自己挑过的项目；三家记录里扫到的那些只列出来让你选，不替你挑
+  path ||= [...threads].filter(t => t.cwd && !isScratch(t.cwd)).sort((a, b) => (b.updated || 0) - (a.updated || 0))[0]?.cwd
+    || pickedProjects()[0];
   if (!path) path = await chooseProject({title: "新对话放在哪个项目里？"});
   if (!path) return;
   try { await startThread(path, group); } catch (e){ toast(e.message); }
