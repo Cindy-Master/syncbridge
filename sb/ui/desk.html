@@ -172,6 +172,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .md a{color:var(--accent);text-decoration:none} .md a:hover{text-decoration:underline}
 .md .lnk{color:var(--accent)}
 .md a.lnk{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.live .wait{color:var(--warn)}
 .tasks{border:1px solid var(--line);border-radius:12px;margin:10px 0;padding:8px 14px;background:var(--card);font-size:13.5px}
 .tasks>summary{cursor:pointer;color:var(--sub);display:flex;gap:8px;align-items:baseline;list-style:none}
 .tasks>summary::-webkit-details-marker{display:none}
@@ -1281,6 +1282,7 @@ async function openThread(id, refresh = false){
   }
   if (gen !== pollGen) return;
   cur = v.thread; items = new Map(v.items.map(i => [i.id, i])); seq = v.seq; running = v.running;
+  liveActive = running ? Date.now() / 1000 - (running.idle || 0) : 0;
   missing = v.earlier || 0; loadedFrom = missing ? v.items[0]?.ordinal || 0 : 0; loadingAll = null;
   approvals = new Map(v.approvals.map(a => [a.id, a])); queue = v.queue || []; background = v.background || [];
   markSeen();
@@ -3182,6 +3184,28 @@ function renderReviews(){
 function liveLabel(start){
   return (["hidden","zen"].includes(prefs.tools) ? "在想…" : "正在干活") + " · " + dur(Date.now() / 1000 - start);
 }
+// 像 Claude Code 状态栏里的「↓ 170.5k tokens」：这一轮收到了多少，数字一直在涨就是在干活。
+// 一分钟以上什么都没收到，说出来：是在等命令跑完，还是真没动静了（可能卡住了，可以点停止）。
+// 不更早：Codex 开头先想二三十秒、什么都不发是常事（2026-12-22 实测 29 秒）
+let liveActive = 0;
+const fmtTokens = n => n >= 1000 ? (Math.round(n / 100) / 10) + "k" : String(Math.round(n));
+function liveText(start){
+  const tokens = running?.tokens ? " · ↓ " + fmtTokens(running.tokens) + " token" : "";
+  return liveLabel(start) + tokens;
+}
+function liveWait(start){
+  const idle = Date.now() / 1000 - (liveActive || start);
+  if (idle < 60) return "";
+  const waiting = [...items.values()].some(i => i.kind === "command" && i.status === "running" && i.created >= start - 1);
+  return waiting ? "在等命令跑完，" + dur(idle) + "没有新输出" : "已经 " + dur(idle) + "没有新动静";
+}
+function paintLive(){
+  const l = $("live"), t = $("live-t"), w = $("live-w");
+  if (!l || !t) return;
+  const start = Number(l.dataset.start);
+  t.textContent = liveText(start);
+  if (w){ const s = liveWait(start); w.textContent = s ? " · " + s : ""; }
+}
 // 工具自己列的任务清单（Codex 的计划、Antigravity 的 plan、Claude 的 TodoWrite）：一张卡片，原地更新
 function taskCard(i){
   const steps = i.data.tasks.steps || [], done = steps.filter(x => x.status === "completed").length;
@@ -3194,10 +3218,11 @@ function taskCard(i){
     i.data.tasks.explanation ? h("div", {class: "why"}, i.data.tasks.explanation) : null);
 }
 function liveRow(user){
-  return h("div", {class: "live", id: "live", "data-start": String(user ? user.created : Date.now() / 1000)}, h("span", {class: "dot"}),
-    h("span", {id: "live-t"}, liveLabel(user?.created ?? Date.now() / 1000)));
+  const start = user ? user.created : Date.now() / 1000;
+  return h("div", {class: "live", id: "live", "data-start": String(start)}, h("span", {class: "dot"}),
+    h("span", {id: "live-t"}, liveText(start)), h("span", {id: "live-w", class: "wait"}, (s => s ? " · " + s : "")(liveWait(start))));
 }
-setInterval(() => { const l = $("live"), t = $("live-t"); if (l && t) t.textContent = liveLabel(Number(l.dataset.start)); }, 1000);
+setInterval(paintLive, 1000);
 
 // ---------- 渲染 ----------
 function node(i, showWho = true, side = false){
@@ -3704,6 +3729,7 @@ async function poll(gen){
       if (pollController === controller) pollController = null;
     }
     if (gen !== pollGen) return;
+    if (r.events.length) liveActive = Date.now() / 1000;      // 有任何新东西进来，就是还有动静
     for (const e of r.events){
       seq = Math.max(seq, e.seq);
       const d = e.data;
@@ -3734,6 +3760,7 @@ async function poll(gen){
         if (old) old.replaceWith(nb || ""); else if (nb) $("col").insertBefore(nb, $("col").querySelector("[data-ask]"));
       }
       else if (e.type === "background"){ background = d.tasks || []; updateRunning(); }
+      else if (e.type === "progress"){ if (running) running.tokens = d.tokens; paintLive(); }
       else if (e.type === "approval"){ approvals.set(d.id, d); $("col").append(askNode(d)); loadThreads(); }
       else if (e.type === "approval_done"){ approvals.delete(d.id); $("col").querySelector(`[data-ask="${d.id}"]`)?.remove(); loadThreads(); }
       else if (e.type === "mode"){

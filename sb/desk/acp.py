@@ -15,7 +15,8 @@ import uuid
 from pathlib import Path
 
 from . import handoff, tool_prefs
-from .providers import _LABELS, _RpcAdapter, _RpcError, _servers, _tier_rows, _tokens, command_rows, normalize_mode, task_list
+from .providers import (_LABELS, _RpcAdapter, _RpcError, _guess_tokens, _report, _servers, _tier_rows, _tokens,
+                        command_rows, normalize_mode, task_list)
 
 _MISSING = "没装 Antigravity 命令行版 agy"
 _LOGIN = "Antigravity 命令行还没登录：在终端运行 agy login"
@@ -217,6 +218,7 @@ class _Turn:
         self.segment = 0
         self.text = []
         self.compacted = False
+        self.flowed = 0.0      # 这一轮流过来的（ACP 不报输出 token，按字估）
         self.steers = []       # 插进这一轮的消息，各自在 agy 那边回完时置位
         self.closing = False   # 这一轮已收尾：再插话就照常排队
 
@@ -242,8 +244,14 @@ class _Turn:
         elif event == "plan":       # ACP 的任务清单：每次都是整张（Antigravity、DeepSeek Harness）
             task_list(self.sink, "plan", [{"text": e.get("content"), "status": {"completed": "completed", "in_progress": "running"}.get(e.get("status"), "pending")}
                                           for e in update.get("entries") or [] if isinstance(e, dict)])
+        elif event == "agent_thought_chunk":      # 在想：不显示，但算进「这一轮收到了多少」
+            self.flowed += _guess_tokens((update.get("content") or {}).get("text") or "")
+            _report(self.sink, self.flowed)
         elif event == "agent_message_chunk":
             block = update.get("content") or {}
+            if block.get("text"):
+                self.flowed += _guess_tokens(block["text"])
+                _report(self.sink, self.flowed)
             if block.get("type") == "text" and block.get("text"):
                 self.text.append(block["text"])
                 self.sink.text_delta(f"text-{self.segment}", block["text"])

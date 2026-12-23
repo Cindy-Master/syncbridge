@@ -14,6 +14,7 @@ import asyncio
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -122,6 +123,41 @@ def _claude_usage(result, snapshot, model):
         if isinstance(entry, dict):
             usage.update(_tokens(window=entry.get("contextWindow")))
     return usage
+
+
+_CJK = re.compile(r"[\u3000-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
+
+
+def _guess_tokens(text: str) -> float:
+    """流着的时候按字估 token：中日韩文字约 1.3 个一个字，别的约 4 个字母一个。
+    2026-12-22 实测 haiku 写 600 来字的中文报 859 个输出 token；按「3 个字一个」估只有 232，差太多。"""
+    cjk = len(_CJK.findall(text))
+    return cjk * 1.3 + (len(text) - cjk) / 4
+
+
+def _report(sink, tokens):
+    progress = getattr(sink, "progress", None)
+    if callable(progress):
+        progress(tokens)
+
+
+def _count_stream(counted, parent, mid, t, ev, sink):
+    """Claude 这一轮收到了多少 token：每条消息结束时（message_delta）有确数，流着的部分按字数估。
+    子代理的也算：它们在干活，数字就该涨。counted = {"done": 已结束消息的确数之和, "flowing": {消息: 字数}}"""
+    key = (parent, mid)
+    flowing = counted.setdefault("flowing", {})
+    if t == "content_block_delta":
+        delta = ev.get("delta") or {}
+        piece = delta.get("text") or delta.get("thinking") or delta.get("partial_json") or ""
+        if not piece:
+            return
+        flowing[key] = flowing.get(key, 0) + _guess_tokens(piece)
+    elif t == "message_delta" and isinstance((ev.get("usage") or {}).get("output_tokens"), int):
+        flowing.pop(key, None)
+        counted["done"] = counted.get("done", 0) + ev["usage"]["output_tokens"]
+    else:
+        return
+    _report(sink, counted.get("done", 0) + sum(flowing.values()))
 
 
 def _codex_usage(st, report):
@@ -1409,7 +1445,7 @@ class ClaudeAdapter:
 
         guard = asyncio.ensure_future(give_up())
         try:
-            currents = {}
+            currents, counted = {}, {}
             snapshot, snapshot_id, snapshot_model = {}, None, None
             async for msg in self._guarded(messages(), stopped):
                 parent = getattr(msg, "parent_tool_use_id", None)
@@ -1431,6 +1467,7 @@ class ClaudeAdapter:
                 elif isinstance(msg, StreamEvent):
                     ev = msg.event or {}
                     t = ev.get("type")
+                    _count_stream(counted, parent, currents.get(parent) or current, t, ev, job.sink)
                     if t == "message_start":
                         message = ev.get("message") or {}
                         currents[parent] = message.get("id") or current
@@ -1975,7 +2012,7 @@ _CODEX_BUFFER = 2000        # 两轮之间最多先记下多少条通知
 # 两轮之间到了这几种条目，就是它自己又在干活，或者后台的活有了结果
 _CODEX_SHOWN = frozenset({"agentMessage", "commandExecution", "mcpToolCall", "fileChange"})
 _CODEX_KEPT = frozenset({"turn/started", "turn/completed", "error", "thread/tokenUsage/updated", "thread/compacted",
-                         "turn/plan/updated",
+                         "turn/plan/updated", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
                          "item/started", "item/completed", "item/agentMessage/delta",
                          "item/commandExecution/outputDelta"})
 _CODEX_DELTAS = ("item/agentMessage/delta", "item/commandExecution/outputDelta")
@@ -2562,6 +2599,12 @@ class CodexAdapter(_RpcAdapter):
         if method == "thread/tokenUsage/updated":
             if p.get("turnId") and p["turnId"] == st.get("turn_id"):
                 _codex_usage(st, p.get("tokenUsage"))
+                total = ((p.get("tokenUsage") or {}).get("total") or {}).get("outputTokens")
+                last = ((p.get("tokenUsage") or {}).get("last") or {}).get("outputTokens")
+                if type(total) is int and type(last) is int:
+                    base = st.setdefault("out_base", total - last)    # 这一轮开始前已经有的
+                    st["out_done"], st["out_est"] = total - base, 0.0
+                    _report(sink, st["out_done"])
         elif method == "thread/compacted":
             st["compacted"] = True
         elif method == "turn/plan/updated":      # Codex 的 update_plan：它自己列的任务清单（照 T3 Code）
@@ -2621,6 +2664,12 @@ class CodexAdapter(_RpcAdapter):
             if child:
                 st["replies"].add(p["threadId"])
             sink.text_delta(p.get("itemId"), p.get("delta") or "")
+            st["out_est"] = st.get("out_est", 0.0) + _guess_tokens(p.get("delta") or "")
+            _report(st["sink"], st.get("out_done", 0) + st["out_est"])
+        elif method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
+            # 在想：不显示，但算进「这一轮收到了多少」，也说明它没卡住（gpt 先想几十秒是常事）
+            st["out_est"] = st.get("out_est", 0.0) + _guess_tokens(p.get("delta") or "")
+            _report(st["sink"], st.get("out_done", 0) + st["out_est"])
         elif method == "item/commandExecution/outputDelta":
             sink.output_delta(p.get("itemId"), p.get("delta") or "")
         elif method == "error":

@@ -81,6 +81,7 @@ def _sink_write(method):
     def write(self, *args, **kwargs):
         with self.lock:
             if not self.finished:
+                self.alive()
                 return method(self, *args, **kwargs)
     return write
 
@@ -116,6 +117,30 @@ class _Sink:
         self.mcp_error = ""
         self.previous_effort = ""
         self.usage = {}
+        self.tokens = 0             # 这一轮收到了多少 token（见 progress）
+        self.progress_at = 0.0
+
+    def alive(self):
+        """工具这时候还有动静：记下时间，界面据此显示「多久没有新动静」。"""
+        run = self.desk.running.get(self.tid)
+        if run is not None:
+            run["active"] = time.time()
+
+    def progress(self, tokens):
+        """这一轮到现在收到了多少 token（像 Claude Code 状态栏里的「↓ 170.5k tokens」）：工具报了确数用确数，
+        正在流的那段按字数估。界面上数字一直在涨就是在干活，不涨了、也没有别的动静，多半是卡住了。"""
+        with self.lock:
+            if self.finished:
+                return
+            self.tokens = max(0, int(tokens))
+            now = time.time()
+            run = self.desk.running.get(self.tid)
+            if run is not None:
+                run["tokens"], run["active"] = self.tokens, now
+            if now - self.progress_at < 0.7:      # 一秒推一两次就够看了
+                return
+            self.progress_at = now
+            self.desk._publish(self.tid, "progress", {"tokens": self.tokens, "active": now})
 
     def reset_effort(self, requested):
         self.desk.store.update_thread(self.tid, touch=False, effort="")
@@ -672,7 +697,9 @@ class Desk:
         pending = [{"id": rid, "provider": s["provider"], **s["req"]} for rid, s in self.approvals.items() if s["thread"] == tid]
         run = self.running.get(tid)
         return {"thread": t, "items": self.store.items(tid), "native": {k: v for k, v in pts.items() if v},
-                "running": {k: v for k, v in run.items() if k in ("provider", "model", "started")} if run else None,
+                # idle：多少秒没有新动静（给秒数不给时刻：手机上的钟和电脑的可能对不上）
+                "running": {**{k: v for k, v in run.items() if k in ("provider", "model", "started", "tokens")},
+                            "idle": max(0.0, time.time() - run.get("active", run.get("started", time.time())))} if run else None,
                 "approvals": pending, "seq": self.seq, "queue": self.store.queue(tid),
                 "background": [] if run else self.background(tid)}
 
