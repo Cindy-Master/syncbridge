@@ -273,6 +273,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 #m-slash b{font:600 14px var(--mono);min-width:9ch}
 #usageview{flex:1;overflow:auto;padding:clamp(16px,4vw,56px)}
 .usage-wrap{max-width:980px;margin:auto;font-variant-numeric:tabular-nums}
+.usage-models .unit{font-size:12px;margin-top:3px;white-space:normal;overflow-wrap:anywhere}
+.usage-models .unit .from{margin-left:6px;padding:0 6px;border-radius:999px;background:var(--card2);white-space:nowrap}
 .usage-head,.usage-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .usage-head h2{margin:0 auto 0 0}
 .connect-card .cc-head{display:flex;align-items:center;gap:10px} .connect-card h3{margin:0;flex:1}
@@ -461,6 +463,12 @@ dialog h3{margin:0 0 12px;font-size:16px}
   #settings-nav{flex-wrap:nowrap;overflow-x:auto} #settings-nav button{flex:none}
   #settings-content{padding:0 0 30px}
   dialog{width:calc(100% - 20px);max-width:none;padding:16px;max-height:92vh;overflow:auto}
+  /* 用量的模型表：窄屏上一个模型一块（名字和单价、花费在上，次数、token、命中率一行），不用横着拖才看得到花费 */
+  table.usage-models{min-width:0 !important;width:100%} .usage-models thead{display:none}
+  .usage-models tr{display:grid;grid-template-columns:auto auto 1fr auto;gap:3px 14px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .usage-models td{display:block;border:none !important;padding:0 !important;text-align:left !important;min-width:0 !important}
+  .usage-models td.name{grid-column:1 / 4;grid-row:1;overflow-wrap:anywhere} .usage-models td.cost{grid-column:4;grid-row:1;text-align:right !important}
+  .usage-models td[data-l]{grid-row:2;font-size:12.5px;color:var(--sub)} .usage-models td[data-l]::before{content:attr(data-l) " "}
   .dbar button{padding:9px 16px} #toast{max-width:92%;width:max-content}
 }
 .qr{display:block;width:min(300px,100%);background:#fff;border-radius:12px;padding:6px;margin:10px 0} .qr svg{display:block;width:100%;height:auto}
@@ -1055,7 +1063,8 @@ const count = n => n.toLocaleString("zh-CN");
 const hitRate = row => (100 * row.cache_hit_rate).toFixed(1) + "%";
 function dollars(row){
   if (row.calls && row.unpriced_calls === row.calls) return "没有价格";
-  return "$" + row.cost_usd.toLocaleString("zh-CN", {minimumFractionDigits:2, maximumFractionDigits:6});
+  // 一美元以上到分就够（$592.00666 看着累）；零头小的才多留几位
+  return "$" + row.cost_usd.toLocaleString("zh-CN", {minimumFractionDigits:2, maximumFractionDigits: row.cost_usd >= 1 ? 2 : 6});
 }
 async function loadUsage(){
   if (page !== "usage") return;
@@ -1162,13 +1171,24 @@ function dayChart(days){
     })),
     h("div", {class:"usage-head muted small"}, dates[0], h("span", {class:"sp"}), dates.at(-1)));
 }
+// 每个模型的单价（每百万 token 美元），写在模型名下面；说明从哪来的
+const PRICE_FROM = {builtin: "官网价", custom: "自己填的", t3_example: "T3 参考价，没核实"};
+function unitPrice(row){
+  if (!row.price) return h("div", {class: "unit muted"}, "没有单价");
+  const $n = v => "$" + Number(v).toString();
+  const p = row.price;
+  return h("div", {class: "unit muted"}, "每百万 token：输入 " + $n(p.input) + " · 输出 " + $n(p.output) + " · 写缓存 " + $n(p.cache_write)
+    + " · 读缓存 " + $n(p.cache_read), PRICE_FROM[row.price_source] ? h("span", {class: "from"}, PRICE_FROM[row.price_source]) : null);
+}
 function usageTable(groups, models){
   const title = models ? "模型" : "工具";
   const rows = Object.entries(groups).sort((a,b) => b[1].total_tokens - a[1].total_tokens);
-  const table = h("table", {}, h("thead", {}, h("tr", {}, ...[title,"调用次数","token","缓存命中率","估算花费"].map(s => h("th", {}, s)))),
+  const heads = [title,"调用次数","token","缓存命中率","估算花费"];
+  const table = h("table", {class: models ? "usage-models" : ""}, h("thead", {}, h("tr", {}, ...heads.map(s => h("th", {}, s)))),
     h("tbody", {}, ...rows.map(([key,row]) => h("tr", {},
-      h("td", {}, models ? key : NAMES[key]), h("td", {}, count(row.calls)), h("td", {}, count(row.total_tokens)),
-      h("td", {}, hitRate(row)), h("td", {}, models ?
+      h("td", {class: "name"}, models ? key : NAMES[key], models ? unitPrice(row) : null),
+      h("td", {"data-l": "调用"}, count(row.calls)), h("td", {"data-l": "token"}, count(row.total_tokens)),
+      h("td", {"data-l": "缓存命中"}, hitRate(row)), h("td", {class: "cost"}, models ?
         h("button", {class:"ghost price", title:"填写每百万 token 的价格", onclick:() => priceForm(key, row)},
           row.price ? dollars(row) + " · 改价" : "没有价格 · 填价格") : dollars(row))))));
   return usageCard("按" + title, rows.length ? table : "这段时间没有记录。");
