@@ -2,18 +2,17 @@ package app.syncbridge.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.PendingIntent;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
-import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -24,11 +23,10 @@ import app.syncbridge.mobile.core.Link;
 
 /**
  * 自己更新：电脑上的同桥放着最新的安卓安装包（android/build.py --publish 放进去的），
- * 手机经加密通道问它版本号，比自己新就问一声，同意了就下载、核对、交给系统安装。
+ * 手机经加密通道问它版本号，比自己新就问一声，同意了就下载、核对、用系统安装器打开。
  * 系统只认同一把签名的更新，签名不对装不上；第一次要用户允许同桥「安装应用」。
  */
 final class Updater {
-    static final String ACTION = "app.syncbridge.mobile.INSTALLED";
     private static final String META = "/api/app/android", APK = "/api/app/android.apk";
     private static boolean asked;          // 这次打开只自动问一次
     private static byte[] waiting;         // 下好了、等用户允许「安装应用」再装的
@@ -151,42 +149,33 @@ final class Updater {
             return;
         }
         waiting = null;
+        // 用系统安装器打开安装包（文件管理器、浏览器装应用也是这样）。
+        // 不用 PackageInstaller 会话：小米上实测确认页一打开就被当作「用户拒绝」关掉（INSTALL_FAILED_ABORTED）。
+        File file = ApkProvider.file(a);
+        file.getParentFile().mkdirs();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(apk);
+        } catch (IOException e) {
+            toast(a, "存不下安装包：" + e.getMessage());
+            return;
+        }
         try {
-            PackageInstaller installer = a.getPackageManager().getPackageInstaller();
-            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-            params.setAppPackageName(a.getPackageName());
-            if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
-            int id = installer.createSession(params);
-            try (PackageInstaller.Session session = installer.openSession(id)) {
-                try (OutputStream out = session.openWrite("tongqiao.apk", 0, apk.length)) {
-                    out.write(apk);
-                    session.fsync(out);
-                }
-                Intent back = new Intent(a, MainActivity.class).setAction(ACTION).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-                session.commit(PendingIntent.getActivity(a, 7, back, flags).getIntentSender());
-            }
-        } catch (IOException | RuntimeException e) {
-            toast(a, "没装上：" + e.getMessage());
+            a.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(ApkProvider.uri(a), "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (RuntimeException e) {
+            toast(a, "打不开系统的安装器：" + e.getMessage());
         }
     }
 
     /** 从「安装未知应用」的设置回来：开了就接着装。 */
     static void resume(Activity a) {
-        if (waiting != null && (Build.VERSION.SDK_INT < 26 || a.getPackageManager().canRequestPackageInstalls())) {
+        if (waiting == null) return;
+        if (Build.VERSION.SDK_INT < 26 || a.getPackageManager().canRequestPackageInstalls()) {
             install(a, waiting, waitingName);
-        }
-    }
-
-    /** 系统装的结果回到 MainActivity.onNewIntent：要用户确认就把确认页打开。 */
-    static void result(Activity a, Intent intent) {
-        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) a.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        } else if (status != PackageInstaller.STATUS_SUCCESS) {
-            String why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            toast(a, status == PackageInstaller.STATUS_FAILURE_ABORTED ? "取消了更新" : "没装上" + (why == null ? "" : "：" + why));
+        } else {
+            // 没打开就回来了：这次不装，也不再把人送回设置页（不然按返回会一直绕回去）
+            waiting = null;
+            toast(a, "没有允许同桥安装应用，这次没更新。以后可以在手机设置里点「检查更新」");
         }
     }
 

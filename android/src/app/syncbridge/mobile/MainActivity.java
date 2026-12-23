@@ -513,10 +513,6 @@ public class MainActivity extends Activity implements Hub.Watcher {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (Updater.ACTION.equals(intent.getAction())) {
-            Updater.result(this, intent);
-            return;
-        }
         String thread = intent.getStringExtra("thread");
         if (thread == null || web == null) return;
         if (loaded) web.evaluateJavascript("openThread(" + Json.quote(thread) + ").catch(function(){})", null);
