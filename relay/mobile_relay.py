@@ -101,6 +101,17 @@ class Relay:
         got = hashlib.sha256(token).hexdigest()
         return any([hmac.compare_digest(got, d) for d in digests])
 
+    @staticmethod
+    def host(room):
+        """(电脑在不在线, 几秒前来过)。一次都没来过时秒数是 None。"""
+        gap = time.monotonic() - room.seen
+        return gap < WAIT + 15, (max(0, int(gap)) if room.seen else None)
+
+    def seen(self, room):
+        """给手机那头的两个头：电脑在不在线、几秒前来过。"""
+        online, ago = self.host(room)
+        return {"X_Host": "1" if online else "0", **({} if ago is None else {"X_Host_Seen": str(ago)})}
+
     def recv(self, name, dev, ack, gone):
         """dev 为 None 是电脑来取。返回 (记录, 电脑在不在线, 电脑几秒前来过)；None 表示房间或手机已经不在了。
         电脑一次都没来过时，秒数是 None。"""
@@ -118,8 +129,7 @@ class Relay:
                     self.cond.notify_all()
                 if dev is None:
                     room.seen = time.monotonic()
-                online = time.monotonic() - room.seen < WAIT + 15
-                ago = max(0, int(time.monotonic() - room.seen)) if room.seen else None
+                online, ago = self.host(room)
                 if box.reader is not me:
                     return [], online, ago
                 batch = box.batch()
@@ -227,7 +237,9 @@ def handler(relay):
                         return self.reply(409)
                     stored = box.put(dev, frames)
                     relay.cond.notify_all()
-                return self.reply(204 if stored else 429)
+                    seen = {} if host else relay.seen(entry)
+                # 手机发东西时也告诉它电脑在不在：不然电脑关着时，它要等取信那条连接挂满二十几秒才知道
+                return self.reply(204 if stored else 429, **seen)
             if url.path in ("/host/recv", "/dev/recv"):
                 ack = query.get("ack", ["0"])[0]
                 if not ack.isascii() or not ack.isdigit() or len(ack) > 18:
