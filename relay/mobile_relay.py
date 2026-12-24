@@ -102,7 +102,8 @@ class Relay:
         return any([hmac.compare_digest(got, d) for d in digests])
 
     def recv(self, name, dev, ack, gone):
-        """dev 为 None 是电脑来取。返回 (记录, 电脑在不在线)；None 表示房间或手机已经不在了。"""
+        """dev 为 None 是电脑来取。返回 (记录, 电脑在不在线, 电脑几秒前来过)；None 表示房间或手机已经不在了。
+        电脑一次都没来过时，秒数是 None。"""
         me, end = object(), time.monotonic() + WAIT
         with self.cond:
             first = True
@@ -118,11 +119,12 @@ class Relay:
                 if dev is None:
                     room.seen = time.monotonic()
                 online = time.monotonic() - room.seen < WAIT + 15
+                ago = max(0, int(time.monotonic() - room.seen)) if room.seen else None
                 if box.reader is not me:
-                    return [], online
+                    return [], online, ago
                 batch = box.batch()
                 if batch or time.monotonic() >= end or gone():
-                    return batch, online
+                    return batch, online, ago
                 self.cond.wait(min(5, max(0.05, end - time.monotonic())))
 
 
@@ -233,10 +235,12 @@ def handler(relay):
                 got = relay.recv(room, None if host else dev, int(ack), self.gone)
                 if got is None:
                     return self.reply(409)
-                batch, online = got
+                batch, online, ago = got
                 body = b"".join((bytes.fromhex(d) if host else b"") + struct.pack("!QI", seq, len(frame)) + frame
                                 for seq, d, frame in batch)
-                return self.reply(200, body, X_Host="1" if online else "0")
+                # 只告诉手机那头：电脑几秒前来取过。它据此分清「电脑刚掉线」和「电脑一直没开」
+                seen = {} if host or ago is None else {"X_Host_Seen": str(ago)}
+                return self.reply(200, body, X_Host="1" if online else "0", **seen)
             self.reply(404)
 
         def do_GET(self):
