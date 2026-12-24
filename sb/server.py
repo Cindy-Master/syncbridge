@@ -31,6 +31,7 @@ from .desk.tool_api import bind_browser, check_browser_url, supports_browser
 from .desk.tools_config import ToolsConfig
 from .engine import EngineError
 from .mobile import Mobile, MobileError
+from .remote import COOKIE as REMOTE_COOKIE, Remote, RemoteError
 
 UI = Path(__file__).resolve().parent / "ui" / "index.html"
 DESK_UI = Path(__file__).resolve().parent / "ui" / "desk.html"
@@ -420,6 +421,7 @@ class _DeskSettings:
 
 
 # 手机端的绑定和开关，只给电脑上的页面用。
+_REMOTE = {"remote/pair": {"code": str, "label": str}, "remote/unpair": {}, "remote/enter": {}}
 _MOBILE = {"mobile/config": {"url": str, "on": bool}, "mobile/add": {}, "mobile/cancel": {}, "mobile/remove": {"dev": str}}
 
 # 参数按白名单接收。多模型只认新建流程已经保存的对话编号。
@@ -498,6 +500,20 @@ def _sidebar_post(desk, action, body):
     return {}
 
 
+def _remote_down(label: str, why: str) -> str:
+    """窗口在「远程」里、对方连不上时给的一页：说清原因，能重试、能回本机。"""
+    import html as _html
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>同桥 · 远程</title>
+<style>body{{font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;
+background:#f6f6f7;color:#1c1c1f}}@media(prefers-color-scheme:dark){{body{{background:#0b0b0d;color:#e8e8ec}}}}
+main{{max-width:520px;padding:24px;text-align:center}}button{{font:inherit;padding:8px 18px;margin:8px 6px;border-radius:8px;
+border:1px solid #8884;background:transparent;color:inherit;cursor:pointer}}</style></head><body><main>
+<h2>连不上「{_html.escape(label or "另一台电脑")}」</h2><p id="why">{_html.escape(why)}</p>
+<button onclick="location.reload()">再试一次</button>
+<button id="back" onclick="fetch('/api/remote/leave',{{method:'POST'}}).finally(()=>location.replace('/'))">回到本机</button>
+</main></body></html>"""
+
+
 def make_server(app: App, port: int) -> ThreadingHTTPServer:
     token = secrets.token_urlsafe(24)
     quit_event = threading.Event()
@@ -516,8 +532,10 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 if not _is_disconnect(e):
                     raise
 
-        def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+        def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8", cookie: str = ""):
             self.send_response(code)
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -531,6 +549,47 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 if not _is_disconnect(e):
                     raise
                 self.close_connection = True
+
+        # ---------- 远程：窗口切过去以后，请求全部转给另一台电脑（sb/remote.py） ----------
+        def _remote_mode(self) -> bool:
+            """带着本机发的口令（Cookie，只发给切到远程的那个窗口）的请求才转。别的程序、别的浏览器没有它。"""
+            if not made_remote:
+                return False
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == REMOTE_COOKIE:
+                    return self._terminal_origin_ok() and made_remote[0].inside(value)
+            return False
+
+        def _forward(self, method: str):
+            r = made_remote[0]
+            path = urllib.parse.urlparse(self.path).path
+            body = b""
+            if method == "POST":
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 <= n <= 40 * 1024 * 1024:
+                    self.close_connection = True
+                    return self._json({"error": "请求太大"}, 413)
+                body = self.rfile.read(n) if n else b""
+            if path == "/api/remote/leave":         # 切回本机：收回口令，窗口再刷新就是本机的页面
+                r.leave()
+                return self._send(200, b'{"ok": true}', cookie=f"{REMOTE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+            if path == "/api/remote":
+                return self._json({**r.view(), "inside": True})
+            page = method == "GET" and path in ("/", "/desk", "/desk.html")
+            try:
+                status, ctype, data = r.request(method, self.path, body)
+            except RemoteError as e:
+                if page:        # 连不上：给一页说明，能重试、能回本机（不然窗口就卡在一片空白上）
+                    return self._send(200, _remote_down(r.view().get("label", ""), str(e)).encode("utf-8"), "text/html; charset=utf-8")
+                return self._json({"error": str(e)}, 502)
+            if page and ctype.split(";")[0].strip() == "text/html":
+                # 告诉对方的页面：它是被另一台电脑远程打开的（文件要下载过来、选文件夹的窗口不能用……）
+                mark = "<script>window.sbRemote=" + json.dumps({"label": r.view().get("label", "")}, ensure_ascii=False).replace("<", "\\u003c") + "</script>"
+                html = data.decode("utf-8", "replace")
+                at = html.find("<head>")
+                data = (html[:at + 6] + mark + html[at + 6:] if at >= 0 else mark + html).encode("utf-8")
+            self._send(status if 200 <= status <= 599 else 502, data, ctype or "application/octet-stream")
 
         def _android_update(self, apk):
             """手机自己更新用：android/build.py --publish 放进数据目录的最新安装包和它的版本号。"""
@@ -703,6 +762,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
         def do_GET(self):
             if not self._host_ok():
                 return self._json({"error": "只接受本机访问"}, 403)
+            if self._remote_mode():
+                return self._forward("GET")
             u = urllib.parse.urlparse(self.path)
             q = urllib.parse.parse_qs(u.query)
             try:
@@ -730,6 +791,10 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     if not self._local_page():
                         return self._json({"error": "只接受本机页面操作"}, 403)
                     return self._json(mobile().view())
+                if u.path == "/api/remote":
+                    if not self._local_page():
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    return self._json({**remote().view(), "inside": False})
                 if u.path == "/api/usage/quota":
                     # ThreadingHTTPServer 每个连接单独处理，查询时不持有 app.lock。
                     result = quota.quotas(app)
@@ -864,6 +929,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
         def do_POST(self):
             if not self._host_ok():
                 return self._json({"error": "只接受本机访问"}, 403)
+            if self._remote_mode():
+                return self._forward("POST")
             if self.headers.get("X-SB-Token") != token:
                 return self._json({"error": "页面已过期，请刷新"}, 403)
             try:
@@ -925,6 +992,23 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                         out = getattr(mobile(), act[7:].replace("config", "configure"))(**b)
                     except MobileError as e:
                         raise UserError(str(e)) from None
+                elif act in _REMOTE:
+                    # 绑定另一台电脑、把窗口切过去：只认这台电脑上的页面（手机、对话里的 AI、另一台电脑都不行）
+                    if not self._local_page():
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    schema = _REMOTE[act]
+                    if not isinstance(b, dict) or b.keys() != schema.keys() or any(type(b[k]) is not t for k, t in schema.items()):
+                        raise UserError("参数不对")
+                    try:
+                        if act == "remote/enter":
+                            secret = remote().enter()
+                            return self._send(200, b'{"ok": true}',
+                                              cookie=f"{REMOTE_COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict")
+                        out = {"ok": True, **(remote().pair(**b) if act == "remote/pair" else remote().unpair())}
+                    except RemoteError as e:
+                        raise UserError(str(e)) from None
+                    except OSError as e:
+                        raise UserError("绑定信息没存下来：" + str(e)) from None
                 elif act == "usage/quota_access":
                     if (not self._terminal_origin_ok() or self.headers.get("X-SB-Thread") is not None):
                         return self._json({"error": "只接受本机页面操作"}, 403)
@@ -1021,7 +1105,10 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 elif act == "desk/send":
                     try:
                         # 手机端的请求由手机中转那一头代发，带着 X-SB-Mobile（sb/mobile.py）
-                        out.update(_desk_send(app.desk, b, "phone" if self.headers.get("X-SB-Mobile") else None))
+                        # 经中转来的请求：手机，或另一台电脑上的同桥（X-SB-Client 由 sb/mobile.py 按对面报的填）
+                        client = None if not self.headers.get("X-SB-Mobile") else \
+                            "pc" if self.headers.get("X-SB-Client") == "pc" else "phone"
+                        out.update(_desk_send(app.desk, b, client))
                     except (ValueError, KeyError) as e:
                         raise UserError(str(e).strip("'")) from None
                 elif act in ("desk/rewind", "desk/rewind_undo"):
@@ -1117,6 +1204,14 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
 
     made = []
 
+    made_remote = []
+
+    def remote():
+        # 用到才创建，和手机端一样；有数据目录的（正式运行）一启动就建，好把上次绑定的那台连上
+        if not made_remote:
+            made_remote.append(Remote(app.env.state, getattr(app, "say", lambda *_: None)))
+        return made_remote[0]
+
     def mobile():
         # 用到才创建：只提供对话库的嵌入方没有数据目录，也用不到手机端。
         if not made:
@@ -1126,11 +1221,22 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
 
     class Server(ThreadingHTTPServer):
         mobile = property(lambda self: mobile())
+        remote = property(lambda self: remote())
+
+        def server_close(self):
+            if made_remote:
+                made_remote[0].close()
+            super().server_close()
 
     srv = Server(("127.0.0.1", port), H)
     port = srv.server_port
     if isinstance(app, App):
         app.desk_port = port   # 重启后续跑不经页面请求，对话台要自己知道页面服务的端口
+        try:
+            if (app.env.state / "remote.json").exists():
+                remote()       # 上次绑定过另一台电脑：一启动就连上，切过去时不用等
+        except OSError:
+            pass
     settings = _DeskSettings(app, port)
     existing = vars(app).get("_desk") or vars(app).get("desk")
     if existing is not None:
