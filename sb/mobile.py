@@ -276,6 +276,8 @@ class Peer:
             if full:
                 return self.send({"t": "res", "i": head["i"], "s": 503, "c": "application/json"},
                                  b'{"error":"\xe5\x90\x8c\xe6\x97\xb6\xe7\x9a\x84\xe8\xaf\xb7\xe6\xb1\x82\xe5\xa4\xaa\xe5\xa4\x9a"}')
+            if head.get("a") == 1:          # 对方要回执：收齐了、还没交给本机之前先说一声，它好知道卡在哪一段
+                self.send({"t": "got", "i": head.get("i")})
             threading.Thread(target=self._request, args=(head, body), daemon=True).start()
         elif kind == "cancel":
             with self.lock:
@@ -283,7 +285,8 @@ class Peer:
             if conn:
                 _abort(conn)
         elif kind == "ping":
-            self.send({"t": "pong"})
+            n = head.get("n")               # 带了编号就原样带回，对方好算这一趟来回用了多久；True 也算 int，不认
+            self.send({"t": "pong", "n": n} if type(n) is int else {"t": "pong"})
         elif kind == "about":
             self.notify = head.get("notify") is True
             self.kind = "pc" if head.get("kind") == "pc" else "phone"
