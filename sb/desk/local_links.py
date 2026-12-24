@@ -11,8 +11,11 @@ import subprocess
 import urllib.parse
 from pathlib import Path
 
-# 用默认程序打开不会执行代码的类型。带宏的 Office（.docm 等）、网页（.html / .svg）不在里面。
+# 用默认程序打开不会执行代码的类型。带宏的 Office（.docm 等）不在里面。
+# 网页（.html / .htm / .svg）2026-12-23 按用户要求放进来：用浏览器打开，里面的脚本只在浏览器里跑。
+# 代码和脚本（.py / .js / .ps1 / .bat …）仍不在：Windows 上「默认程序」常常就是直接运行。
 OPENABLE = {
+    ".html", ".htm", ".svg",
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
     ".txt", ".md", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini",
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".heic",
