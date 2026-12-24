@@ -2247,15 +2247,16 @@ function localImage(href, alt){
   img.onerror = () => img.replaceWith(link(href, [alt || href]));      // 图不在了：退回成普通链接
   return img;
 }
+const viewable = d => d.inside && d.exists && !d.is_dir && d.kind === "other";    // 项目里的代码和脚本：能在右栏看内容
 async function localLink(href){
   const id = cur?.id;
   if (!id) return;
   let d;
   try { d = (await api("/api/desk/local-link", {thread: id, href, action: "info"})).link; }
   catch (e){ return toast(e.message); }
-  // 手机上：文件下载到手机（「在资源管理器中显示」「用默认程序打开」都会弹在电脑屏幕上，手机上没用）。
-  // 项目里的代码和文本照旧在右栏看
-  if (window.sbMobile && !(d.inside && d.exists && !d.is_dir && (d.kind === "other" || LINK_TEXT.test(d.name)) && !/\.html?$/i.test(d.name))){
+  // 手机上：文件下载到手机、用手机上的程序打开（「在资源管理器中显示」「用默认程序打开」都会弹在电脑屏幕上，手机上没用）。
+  // 只有项目里的代码和脚本照旧在右栏看（手机上一般没有打开它们的程序）
+  if (window.sbMobile && !viewable(d)){
     if (!d.exists) return toast("这个文件现在不在了");
     if (d.is_dir) return toast("这是电脑上的一个文件夹，手机上打不开；要里面哪个文件，让它把那个文件的完整路径写出来");
     if (!window.sbMobile.download) return toast("手机上的同桥太旧了，装新版才能把文件下载到手机");
@@ -2264,11 +2265,7 @@ async function localLink(href){
     catch (e){ toast(e.message || "没下载成功"); }
     return;
   }
-  // 项目里的代码和文本：直接在右栏「文件」里看（只读）
-  if (d.inside && d.exists && !d.is_dir && (d.kind === "other" || LINK_TEXT.test(d.name))){
-    setPanel(true, {kind: "file", path: d.rel});
-    return;
-  }
+  // 电脑上：一律像打开文件那样弹框，由你选怎么打开；不再直接进右栏（2026-12-23 用户要求）
   const dialog = $("d-link"), body = $("link-body"), bar = $("link-bar");
   const kind = d.is_dir ? "文件夹" : d.kind === "rdp" ? "远程桌面连接" : d.kind === "other" ? "程序、脚本或其他文件"
     : (LINK_KINDS.find(([re]) => re.test(d.name)) || [, "文件"])[1];
@@ -2283,7 +2280,8 @@ async function localLink(href){
       ? h("div", {}, "会把本机的这些共享给远程电脑：", h("ul", {}, ...r.shares.map(s => h("li", {}, s))))
       : h("div", {}, "不共享本机的剪贴板、磁盘等。"));
     notes.push(h("div", {}, "只连你认识的机器；Windows 还会再弹一次安全提示。"));
-  } else if (d.kind === "other") notes.push("这类文件可能是程序或脚本，不从对话里直接打开，可以在资源管理器里看。");
+  } else if (d.kind === "other") notes.push(viewable(d) ? "这类文件可能是程序或脚本，用默认程序打开常常就是直接运行，所以这里不给；可以在右栏看内容。"
+    : "这类文件可能是程序或脚本，不从对话里直接打开，可以在资源管理器里看。");
   body.replaceChildren(
     h("div", {class: "lk-head"}, h("div", {class: "lk-ico"}, d.is_dir ? ICON.folder() : ICON.file()),
       h("div", {style: "min-width:0"}, h("p", {class: "lk-name", id: "link-title"}, d.name || d.path), h("div", {class: "lk-kind"}, where)),
@@ -2295,12 +2293,13 @@ async function localLink(href){
     try { await api("/api/desk/local-link", {thread: id, href, action}); dialog.close(); if (done) toast(done); }
     catch (e){ toast(e.message); }
   };
-  // 左边次要、右边主要；右栏只能看文本，打不开的二进制文件不给「在右栏查看」（文本文件根本不会弹这个框）
+  // 左边次要、右边主要。能用默认程序打开的给「用默认程序打开」；项目里的代码和脚本不给（双击可能直接运行），给「在右栏看」
   const buttons = [];
   if (d.exists || d.parent_exists) buttons.push(h("button", {onclick: act("reveal")}, d.exists ? "在资源管理器中显示" : "打开所在文件夹"));
   const primary = !d.exists ? null : d.kind === "rdp" ? ["连接远程桌面", "正在打开远程桌面…"]
     : d.kind === "open" ? ["用默认程序打开"] : d.kind === "dir" ? ["打开文件夹"] : null;
   if (primary) buttons.push(h("span", {class: "sp"}), h("button", {class: "primary", onclick: act("open", primary[1])}, primary[0]));
+  else if (viewable(d)) buttons.push(h("span", {class: "sp"}), h("button", {class: "primary", onclick: () => { dialog.close(); setPanel(true, {kind: "file", path: d.rel}); }}, "在右栏看"));
   bar.replaceChildren(...buttons);
   dialog.showModal();
 }
