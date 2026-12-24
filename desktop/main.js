@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { Backend } = require('./backend');
 const { createBrowser } = require('./browser');
 const { configureLogin } = require('./login');
-const { desktopPort, webLink, localPage, permissionAllowed, readBounds, writeBounds, keptUserData, editMenu, zoomKey, folderDialog, pickedFolder } = require('./logic');
+const { desktopPort, webLink, localPage, permissionAllowed, readBounds, writeBounds, keptUserData, editMenu, zoomKey, folderDialog, pickedFolder, downloadTarget } = require('./logic');
 
 const testing = process.env.SB_DESKTOP_TEST === '1';
 const dev = process.env.SB_DESKTOP_DEV === '1';
@@ -104,6 +104,19 @@ function installBridge(login) {
     if (testing && process.env.SB_DESKTOP_TEST_PICK !== undefined)
       return pickedFolder({ canceled: false, filePaths: [process.env.SB_DESKTOP_TEST_PICK] });
     return pickedFolder(await dialog.showOpenDialog(win, options));
+  });
+  // 远程控制另一台电脑时，页面把那台电脑上的文件取过来交给这里存下（窗口本身不许下载，见 will-download）。
+  handle('sb:save-download', async (name, data) => {
+    if (!(data instanceof ArrayBuffer) || data.byteLength > 64 * 1024 * 1024) throw new Error('文件太大，没存下来');
+    const folder = testing ? path.join(process.env.SB_DESKTOP_LAB, 'downloads') : path.join(app.getPath('downloads'), '同桥');
+    await fs.promises.mkdir(folder, { recursive: true });
+    const target = downloadTarget(folder, name, fs.existsSync);
+    await fs.promises.writeFile(target.file, Buffer.from(data), { flag: 'wx' });
+    if (!testing) {
+      if (target.open) shell.openPath(target.file).then(problem => { if (problem) shell.showItemInFolder(target.file); });
+      else shell.showItemInFolder(target.file);
+    }
+    return target.file;
   });
   handle('sb:notify', (subject, body, id) => {
     if (win.isFocused() || typeof subject !== 'string' || typeof body !== 'string' ||

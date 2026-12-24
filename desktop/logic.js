@@ -114,4 +114,18 @@ function pickedFolder(result) {
   return typeof picked === 'string' && !picked.includes('\0') && path.win32.isAbsolute(picked) ? picked : '';
 }
 
-module.exports = { desktopPort, webLink, localPage, permissionAllowed, findPython, readBounds, writeBounds, keptUserData, editMenu, zoomKey, folderDialog, pickedFolder };
+// 远程时从另一台电脑取过来的文件：存进「下载\同桥」。名字只留文件名本身，Windows 不认的字符和保留名都换掉；重名就加 (2)、(3)…
+// 存好以后：文档、图片、网页这些直接用默认程序打开；别的（程序、脚本、压缩包）只在文件夹里标出来，不替用户运行。
+const OPENS_AFTER_DOWNLOAD = new Set(['.txt', '.md', '.log', '.csv', '.json', '.pdf', '.html', '.htm', '.png', '.jpg', '.jpeg', '.gif', '.webp',
+  '.svg', '.bmp', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.mp3', '.wav', '.mp4', '.mov', '.webm']);
+function downloadTarget(folder, name, exists) {
+  let base = typeof name === 'string' ? name.split(/[\\/]/).pop() : '';
+  base = base.replace(/[\x00-\x1f<>:"|?*]/g, '_').replace(/[. ]+$/, '').slice(0, 120);
+  if (!base || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(base)) base = '文件' + (base ? '-' + base : '');
+  const ext = path.win32.extname(base), stem = base.slice(0, base.length - ext.length);
+  let file = path.win32.join(folder, base);
+  for (let n = 2; exists(file) && n < 1000; n++) file = path.win32.join(folder, `${stem} (${n})${ext}`);
+  return { file, open: OPENS_AFTER_DOWNLOAD.has(ext.toLowerCase()) };
+}
+
+module.exports = { desktopPort, webLink, localPage, permissionAllowed, findPython, readBounds, writeBounds, keptUserData, editMenu, zoomKey, folderDialog, pickedFolder, downloadTarget };

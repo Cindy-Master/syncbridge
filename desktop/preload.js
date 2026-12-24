@@ -9,6 +9,7 @@ if (process.isMainFrame && location.protocol === 'http:' && location.hostname ==
     setAutostart: enabled => ipcRenderer.invoke('sb:auto-set', enabled),
     getAutostart: () => ipcRenderer.invoke('sb:auto-get'),
     pickFolder: start => ipcRenderer.invoke('sb:pick-folder', typeof start === 'string' ? start : ''),
+    saveDownload: (name, data) => ipcRenderer.invoke('sb:save-download', String(name), data),
     onOpenThread(callback) {
       if (typeof callback !== 'function') throw new TypeError('需要回调函数');
       ipcRenderer.on('sb:thread', (_event, id) => callback(id));
