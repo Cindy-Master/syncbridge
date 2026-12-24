@@ -13,6 +13,10 @@ if (process.isMainFrame && location.protocol === 'http:' && location.hostname ==
     onOpenThread(callback) {
       if (typeof callback !== 'function') throw new TypeError('需要回调函数');
       ipcRenderer.on('sb:thread', (_event, id) => callback(id));
+    },
+    onRemoteToggle(callback) {
+      if (typeof callback !== 'function') throw new TypeError('需要回调函数');
+      ipcRenderer.on('sb:remote-toggle', () => callback());
     }
   });
 

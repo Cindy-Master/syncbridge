@@ -75,6 +75,13 @@ function selectView(hash) {
 
 function openDesk() { selectView(''); }
 
+// 窗口在「本机」和「远程控制另一台电脑」之间切。切换本身由页面去做（它知道绑定了没有、连上了没有）。
+function toggleRemote() {
+  openDesk();
+  if (!ready || quitting || !localPage(win.webContents.getURL(), origin)) return;
+  win.webContents.send('sb:remote-toggle');
+}
+
 function notify(subject, body, onClick) {
   if (!Notification.isSupported()) return;
   const note = new Notification({ title: subject, body, icon });
@@ -202,6 +209,7 @@ function setupTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开对话台', click: openDesk },
     { label: '同步设置', click: () => selectView('sync') },
+    { label: '切换本机 / 远程', click: toggleRemote },
     { type: 'separator' },
     { label: '退出（停止同步）', click: quit }
   ]));

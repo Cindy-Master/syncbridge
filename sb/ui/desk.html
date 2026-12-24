@@ -1045,6 +1045,7 @@ for (const id of ["sync", "usage", "settings"]) $("b-" + id).onclick = () => sho
 if (window.sbDesktop) {
   window.addEventListener("hashchange", () => showPage(pageFromHash()));
   window.sbDesktop.onOpenThread?.(id => openThread(id).catch(e => toast(e.message)));
+  window.sbDesktop.onRemoteToggle?.(() => remoteToggle());      // 托盘菜单「切换本机 / 远程」
 }
 // ---------- 手机 ----------
 // 手机竖屏先看到对话列表；安卓的返回键依次关：弹窗、菜单、右栏、设置页，最后回到列表。
@@ -1516,6 +1517,16 @@ async function remoteLeave(){
 }
 async function remoteEnter(){
   try { await api("/api/remote/enter", {}); location.replace("/"); } catch (e){ toast(e.message); }
+}
+// 托盘菜单点的：在远程就回本机；绑定好且连着就切过去；否则带到设置的「远程」页，那里写着原因和下一步
+async function remoteToggle(){
+  if (window.sbRemote) return remoteLeave();
+  let info;
+  try { info = await api("/api/remote"); } catch (e){ return toast(e.message); }
+  if (info.paired && info.state === "online") return remoteEnter();
+  if (page !== "settings") showPage("settings");
+  await loadSettings("remote");
+  toast(info.paired ? REMOTE_STATE[info.state] || "还没连上另一台电脑" : "还没有绑定另一台电脑");
 }
 let remoteTimer;
 async function paintRemoteBar(){
