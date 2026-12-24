@@ -277,6 +277,9 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 #m-slash{bottom:calc(100% + 6px);left:0;width:min(450px,100%);max-height:45vh;overflow-wrap:anywhere}
 #m-slash b{font:600 14px var(--mono);min-width:9ch}
 #usageview{flex:1;overflow:auto;padding:clamp(16px,4vw,56px)}
+.remote-bar{display:flex;align-items:center;gap:8px;margin:0 12px 8px;padding:6px 10px;border:1px solid var(--line);border-radius:10px;font-size:12.5px}
+.remote-bar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.remote-bar button{flex:none;padding:3px 10px;font-size:12.5px} .remote-bar.on{border-color:var(--accent);background:var(--accent-weak)}
 .usage-wrap{max-width:980px;margin:auto;font-variant-numeric:tabular-nums}
 .usage-models .unit{font-size:12px;margin-top:3px;white-space:normal;overflow-wrap:anywhere}
 .usage-models .unit .from{margin-left:6px;padding:0 6px;border-radius:999px;background:var(--card2);white-space:nowrap}
@@ -1042,11 +1045,15 @@ for (const id of ["sync", "usage", "settings"]) $("b-" + id).onclick = () => sho
 if (window.sbDesktop) {
   window.addEventListener("hashchange", () => showPage(pageFromHash()));
   window.sbDesktop.onOpenThread?.(id => openThread(id).catch(e => toast(e.message)));
+  window.sbDesktop.onRemoteToggle?.(() => remoteToggle());      // 托盘菜单「切换本机 / 远程」
 }
 // ---------- 手机 ----------
 // 手机竖屏先看到对话列表；安卓的返回键依次关：弹窗、菜单、右栏、设置页，最后回到列表。
 const phone = matchMedia("(max-width:700px)");
 if (window.sbMobile) document.body.classList.add("phone");    // 在安卓版同桥里打开的
+// 用户不在跑着同桥的那台电脑前：在手机上，或者从另一台电脑远程打开的（window.sbRemote 由那台电脑的同桥转发页面时写进来）。
+// 这时「在电脑上打开文件 / 网页 / 选文件夹」都没意义：文件下载过来，网页在面前这台打开，文件夹只能填路径
+const away = () => !!(window.sbMobile || window.sbRemote);
 $("b-menu").onclick = () => document.body.classList.add("nav");
 window.sbBack = () => {
   const open = [...document.querySelectorAll("dialog[open]")].pop();
@@ -1349,7 +1356,7 @@ function confirmAction(title, content, label){
   });
 }
 
-const settingsTabs = {connect:"工具接入", chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", mobile:"手机", archive:"归档", about:"关于"};
+const settingsTabs = {connect:"工具接入", chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", mobile:"手机", remote:"远程", archive:"归档", about:"关于"};
 let settingsTab = "connect";
 function openConnect(){
   settingsTab = "connect";
@@ -1440,7 +1447,7 @@ function installParts(tool, card){
     h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
       h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
     h("div", {class:"dbar cc-actions"},
-      ins.url ? h("button", {onclick:async () => { try { if (window.sbMobile) window.open(ins.url, "_blank"); else await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
+      ins.url ? h("button", {onclick:async () => { try { if (away()) window.open(ins.url, "_blank"); else await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
       h("button", {onclick:() => recheckConnect(card, tool.id)}, "装好了，重新检测"))];
 }
 // 同桥自己记的设置，不改这家工具自己的配置
@@ -1501,7 +1508,89 @@ function connectPrefs(tool, prefs, card){
   return box;
 }
 // 绑定手机：扫码一次有效，十分钟过期。手机上打开这一页，只给手机自己的设置。
+// ---------- 远程：这台电脑的窗口切去操作另一台电脑上的同桥（后台在 sb/remote.py） ----------
+// 本机的同桥照常运行；绑定沿用手机那套（另一台的「设置 → 手机」里生成绑定码）。
+const REMOTE_STATE = {online:"已连上", connecting:"正在连接…", pc_offline:"那台电脑上的同桥没在运行，或者没打开手机端",
+  error:"连不上中转服务器，正在重试…", revoked:"绑定已经失效，要重新绑定", off:"没在连接"};
+async function remoteLeave(){
+  try { await fetch("/api/remote/leave", {method:"POST"}); } finally { location.replace("/"); }
+}
+async function remoteEnter(){
+  try { await api("/api/remote/enter", {}); location.replace("/"); } catch (e){ toast(e.message); }
+}
+// 托盘菜单点的：在远程就回本机；绑定好且连着就切过去；否则带到设置的「远程」页，那里写着原因和下一步
+async function remoteToggle(){
+  if (window.sbRemote) return remoteLeave();
+  let info;
+  try { info = await api("/api/remote"); } catch (e){ return toast(e.message); }
+  if (info.paired && info.state === "online") return remoteEnter();
+  if (page !== "settings") showPage("settings");
+  await loadSettings("remote");
+  toast(info.paired ? REMOTE_STATE[info.state] || "还没连上另一台电脑" : "还没有绑定另一台电脑");
+}
+let remoteTimer;
+async function paintRemoteBar(){
+  clearTimeout(remoteTimer);
+  let bar = null;
+  if (window.sbRemote){
+    bar = h("div", {id:"remote-bar", class:"remote-bar on"}, h("span", {}, "正在远程控制「" + (window.sbRemote.label || "另一台电脑") + "」"),
+      h("button", {id:"remote-leave", onclick:remoteLeave}, "回到本机"));
+  } else if (!window.sbMobile){
+    let info = null;
+    try { info = await api("/api/remote"); } catch {}
+    if (info?.paired){
+      const label = info.label || "另一台电脑", ok = info.state === "online";
+      bar = h("div", {id:"remote-bar", class:"remote-bar"}, h("span", {class:"muted"}, "本机"),
+        h("button", {id:"remote-enter", disabled:!ok, title: ok ? "窗口换成看「" + label + "」上的同桥；本机的照常运行" : REMOTE_STATE[info.state] || "",
+          onclick:remoteEnter}, "切到「" + label + "」"));
+      if (!ok && info.state !== "revoked") remoteTimer = setTimeout(paintRemoteBar, 8000);     // 还没连上：过一会儿再看
+    }
+  }
+  $("remote-bar")?.remove();
+  if (bar) document.querySelector("#side .brand").after(bar);
+}
+async function renderRemote(box){
+  if (window.sbMobile) return box.append(hint("用一台电脑操作另一台电脑，要在电脑上的同桥里设置。"));
+  if (window.sbRemote){
+    box.append(usageCard("远程", hint("这个窗口现在显示的是「" + (window.sbRemote.label || "另一台电脑") + "」上的同桥。绑定、解除要先回到本机。"),
+      h("p", {}, h("button", {onclick:remoteLeave}, "回到本机"))));
+    return;
+  }
+  const info = await api("/api/remote"), again = () => { paintRemoteBar(); if (box.isConnected) loadSettings(); };
+  if (!info.paired){
+    const code = h("textarea", {id:"remote-code", rows:"3", placeholder:"SBM1.…", spellcheck:"false"});
+    const label = h("input", {type:"text", id:"remote-label", placeholder:"比如：书房那台", maxlength:"30"});
+    const go = h("button", {class:"primary", id:"remote-pair"}, "绑定");
+    go.onclick = async () => {
+      go.disabled = true; go.textContent = "正在连接…";
+      try {
+        const r = await api("/api/remote/pair", {code: code.value, label: label.value});
+        toast(r.state === "online" ? "绑定好了，可以切过去了" : r.problem || "已经存下，还没连上");
+      } catch (e){ toast(e.message); }
+      again();
+    };
+    box.append(usageCard("用这台电脑操作另一台电脑",
+      hint("像手机那样：窗口切过去以后，看到的、操作的都是另一台电脑上的同桥，本机的照常运行。内容端到端加密，服务器只转交密文。"),
+      h("ol", {class:"small muted"}, h("li", {}, "在另一台电脑的同桥里打开「设置 → 手机」，填好中转地址并打开手机端。"),
+        h("li", {}, "点「绑定一台手机」，再点「复制绑定码」。绑定码十分钟内有效，只能用一次。"),
+        h("li", {}, "把绑定码粘贴到下面，点「绑定」。")),
+      field("绑定码", code), field("给那台电脑起个名字", label), h("p", {}, go)));
+    return;
+  }
+  const label = info.label || "另一台电脑", ok = info.state === "online";
+  const drop = h("button", {class:"danger", id:"remote-unpair"}, "解除绑定");
+  drop.onclick = async () => {
+    if (!await confirmAction("解除和「" + label + "」的绑定？", "解除后要重新在那台电脑上生成绑定码才能再连。那台电脑的设备列表里也可以把这台删掉。", "解除")) return;
+    try { await api("/api/remote/unpair", {}); } catch (e){ toast(e.message); }
+    again();
+  };
+  box.append(usageCard("已绑定：" + label,
+    h("p", {id:"remote-state", class:"small " + (ok ? "" : "muted")}, REMOTE_STATE[info.state] || info.state),
+    h("p", {}, h("button", {class:"primary", id:"remote-go", disabled:!ok, onclick:remoteEnter}, "切到「" + label + "」"), " ", drop),
+    hint("切过去以后左上角有「回到本机」。那台电脑上不让远程做的事（退出同桥、弹选文件夹的窗口）和手机上一样做不了。")));
+}
 async function renderMobile(box){
+  if (window.sbRemote) return box.append(hint("绑定手机等于交出那台电脑的操作权，要在那台电脑自己的窗口里操作。"));
   if (window.sbMobile){
     box.append(usageCard("这台手机", hint("通知、锁屏验证和解除绑定都在这里。绑定别的手机要在电脑上操作。"),
       h("p", {}, h("button", {onclick:() => window.sbMobile.settings()}, "打开手机设置"))));
@@ -1575,6 +1664,7 @@ async function loadSettings(tab = settingsTab){
     if (tab === "tools") renderTools(box, await deskPost("tools"));
     if (tab === "connect") renderConnect(box);
     if (tab === "mobile") await renderMobile(box);
+    if (tab === "remote") await renderRemote(box);
     if (tab === "about"){
       const data = await deskPost("about");
       box.append(usageCard("同桥", "版本 · " + data.version, h("h4", {}, "数据目录"), h("code", {}, data.state)));
@@ -2241,6 +2331,16 @@ function localImage(href, alt){
   return img;
 }
 const viewable = d => d.inside && d.exists && !d.is_dir && d.kind === "other";    // 项目里的代码和脚本：能在右栏看内容
+// 远程时把那台电脑上的文件取过来，交给面前这台存下（桌面版存进「下载\同桥」并打开，浏览器里走它自己的下载）
+async function remoteDownload(url, name){
+  const r = await fetch(url, {headers: {"X-SB-Token": TOKEN}});
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "没下载成功");
+  if (window.sbDesktop?.saveDownload) return "已下载到这台电脑：" + await sbDesktop.saveDownload(name, await r.arrayBuffer());
+  const a = h("a", {href: URL.createObjectURL(await r.blob()), download: name});
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return "已下载到这台电脑：" + name;
+}
 async function localLink(href){
   const id = cur?.id;
   if (!id) return;
@@ -2249,12 +2349,13 @@ async function localLink(href){
   catch (e){ return toast(e.message); }
   // 手机上：文件下载到手机、用手机上的程序打开（「在资源管理器中显示」「用默认程序打开」都会弹在电脑屏幕上，手机上没用）。
   // 只有项目里的代码和脚本照旧在右栏看（手机上一般没有打开它们的程序）
-  if (window.sbMobile && !viewable(d)){
+  if (away() && !viewable(d)){
+    const here = window.sbMobile ? "手机" : "这台电脑";
     if (!d.exists) return toast("这个文件现在不在了");
-    if (d.is_dir) return toast("这是电脑上的一个文件夹，手机上打不开；要里面哪个文件，让它把那个文件的完整路径写出来");
-    if (!window.sbMobile.download) return toast("手机上的同桥太旧了，装新版才能把文件下载到手机");
-    toast("正在把「" + d.name + "」下载到手机…");
-    try { toast(await window.sbMobile.download(localFileUrl(id, href), d.name) || "已下载"); }
+    if (d.is_dir) return toast("这是" + (window.sbMobile ? "" : "那台") + "电脑上的一个文件夹，" + here + "上打不开；要里面哪个文件，让它把那个文件的完整路径写出来");
+    if (window.sbMobile && !window.sbMobile.download) return toast("手机上的同桥太旧了，装新版才能把文件下载到手机");
+    toast("正在把「" + d.name + "」下载到" + here + "…");
+    try { toast(await (window.sbMobile ? window.sbMobile.download : remoteDownload)(localFileUrl(id, href), d.name) || "已下载"); }
     catch (e){ toast(e.message || "没下载成功"); }
     return;
   }
@@ -2931,7 +3032,7 @@ function showBrowser(signal){
       if (guest.src === url.href && guest.loadURL) guest.loadURL(url.href).catch(() => message("没能打开网页，请检查网址。"));
       else guest.src = url.href;
     }
-    else if (window.sbMobile) window.open(url.href, "_blank");
+    else if (away()) window.open(url.href, "_blank");
     else deskPost("open_web", {url:url.href}).catch(err => toast(err.message));
   };
   address.focus();
@@ -3549,7 +3650,7 @@ function windowStart(turns, end, limit){
 // 不按「最后几轮」算：后面再来新的一轮时，你正看着的那几轮不会被悄悄收走。
 let shownFor = "", firstShown = -1, hiddenTurns = [];
 // 手机上打开对话时没取回来的更早的记录：missing 条，取回来的从序号 loadedFrom 开始
-let TAIL = window.SBNative ? 200 : 0;
+let TAIL = window.SBNative || window.sbRemote ? 200 : 0;     // 经中转过来的（手机、远程）：先取最后 200 条
 let missing = 0, loadedFrom = 0, loadingAll = null;
 function loadAll(){
   if (!missing) return Promise.resolve();
@@ -4443,7 +4544,7 @@ async function fillRecent(box, input){
 async function pickInto(input){
   try {
     // 桌面版和 Antigravity 一样由程序窗口弹系统自带的选择文件夹窗口，里面能新建文件夹；网页版由后台弹
-    if (window.sbDesktop?.pickFolder){ const path = await sbDesktop.pickFolder(input.value.trim()); if (path) input.value = path; return; }
+    if (window.sbDesktop?.pickFolder && !window.sbRemote){ const path = await sbDesktop.pickFolder(input.value.trim()); if (path) input.value = path; return; }
     toast("请在弹出的窗口里选择文件夹…");
     const r = await api("/api/pick", {}); if (r.path) input.value = r.path;
   } catch (e){ toast(e.message); }
@@ -4476,7 +4577,7 @@ function chooseProject({title, current} = {}){
     projResolve = resolve; projCurrent = current || "";
     $("pj-title").textContent = title || "在哪个项目里做？";
     $("pj-q").value = ""; $("pj-path").value = ""; $("pj-name").value = ""; $("pj-make").hidden = true;
-    $("pj-pick").hidden = $("pj-parent-pick").hidden = !!window.sbMobile;    // 手机上：选择窗口会弹在电脑屏幕上，不给
+    $("pj-pick").hidden = $("pj-parent-pick").hidden = away();    // 手机上、远程时：选择窗口会弹在那台电脑的屏幕上，不给
     $("pj-parent").value = localStorage.getItem(PARENT_KEY) || parentOf(current || cur?.cwd || "");
     $("d-proj").showModal();
     paintProjects();
@@ -4589,6 +4690,7 @@ setInterval(() => {
 setInterval(() => { if (threads.length) renderList(); }, 60000);   // 「几分钟前」随时间更新
 // 安卓版同桥打开时先挡着一个等待画面：页面有了这个标记，就会在画出对话列表后叫 SBNative.ready() 让它收起
 window.SB_SAYS_READY = true;
+paintRemoteBar();
 const pageReady = () => { try { window.SBNative?.ready?.(); } catch {} };
 (async () => {
   // 这几样互不依赖，一起要：原来一个接一个，手机上每个都要经中转来回一趟（2026-12-22 模拟手机网速量过）

@@ -1736,8 +1736,8 @@ class Desk:
         if not text and not atts:
             raise ValueError("消息是空的")
         data = {"attachments": atts} if atts else {}
-        if client == "phone":
-            data["client"] = "phone"
+        if client in ("phone", "pc"):
+            data["client"] = client
         if composer:
             data.update({key: composer[key] for key in ("body", "quotes", "reviews") if key in composer})
         if not text:
@@ -1864,7 +1864,7 @@ class Desk:
             if t["parent_id"] and (t["provider"] != provider or
                                    t["mode"] != self._bounded(t, provider, mode, notify=bool(queued))):
                 return refuse("这条的权限和这一轮不同")
-        data = {"steer": True, **({"attachments": atts} if atts else {}), **({"client": "phone"} if client == "phone" else {})}
+        data = {"steer": True, **({"attachments": atts} if atts else {}), **({"client": client} if client in ("phone", "pc") else {})}
         user = (self.store.take_queued(tid, queued["id"], steer=True) if queued else
                 self.store.add_item(tid, "user", text, data, provider, model))
         context = _client_context(queued["data"] if queued else data, text)
@@ -2504,11 +2504,19 @@ PHONE_CONTEXT = ("用户这条消息是在手机上的同桥里发的：用户�
                  "图片可以用 ![说明](完整路径) 直接显示在对话里。不要让用户去电脑上的某个文件夹里找，也不用提起这段说明。")
 
 
+REMOTE_PC_CONTEXT = ("用户这条消息是从另一台电脑上远程发来的（经同桥远程控制这台电脑）：用户此刻不在这台电脑前，"
+                     "看不到这台电脑的屏幕，也打不开这台电脑上的文件夹。"
+                     "要把文件给用户（做好的成品、截图、日志、安装包等），在回复里把文件的完整路径写成 Markdown 链接，"
+                     "例如 [报告.pdf](C:\\项目\\报告.pdf)：用户点一下就会下载到他面前那台电脑并打开。"
+                     "图片可以用 ![说明](完整路径) 直接显示在对话里。不要让用户到这台电脑的某个文件夹里找，也不用提起这段说明。")
+
+
 def _client_context(data, text="") -> str:
     """这条消息要另外告诉工具的事：现在只有「是在手机上发的」。原样发给工具的命令（/开头）不带，免得命令变了样。"""
-    if (data or {}).get("client") != "phone" or str(text).lstrip().startswith("/"):
+    client = (data or {}).get("client")
+    if client not in ("phone", "pc") or str(text).lstrip().startswith("/"):
         return ""
-    return PHONE_CONTEXT
+    return PHONE_CONTEXT if client == "phone" else REMOTE_PC_CONTEXT
 
 
 def _follows_thread(data) -> bool:

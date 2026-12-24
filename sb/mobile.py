@@ -214,6 +214,7 @@ class Peer:
         self.owner, self.dev, self.session = owner, dev, session
         self.out = queue.Queue()
         self.active = self.closed = self.notify = False
+        self.kind = "phone"         # 对面是手机，还是另一台电脑上的同桥（sb/remote.py）
         self.calls, self.lock, self.number = {}, threading.Lock(), 0
         self.used = time.monotonic()
         threading.Thread(target=self._send_loop, daemon=True).start()
@@ -285,6 +286,7 @@ class Peer:
             self.send({"t": "pong"})
         elif kind == "about":
             self.notify = head.get("notify") is True
+            self.kind = "pc" if head.get("kind") == "pc" else "phone"
             self.owner.named(self.dev, str(head.get("name") or ""))
         elif kind == "rekeyed":
             self.owner.rekeyed(self.dev)
@@ -299,7 +301,7 @@ class Peer:
         with self.lock:
             self.calls[number] = conn
         try:
-            headers = {"X-SB-Token": self.owner.token, "X-SB-Mobile": self.dev}
+            headers = {"X-SB-Token": self.owner.token, "X-SB-Mobile": self.dev, "X-SB-Client": self.kind}
             if method == "POST":
                 headers["Content-Type"] = "application/json"
             conn.request(method, path, body if method == "POST" else None, headers)

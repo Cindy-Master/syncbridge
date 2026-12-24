@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { Backend } = require('./backend');
 const { createBrowser } = require('./browser');
 const { configureLogin } = require('./login');
-const { desktopPort, webLink, localPage, permissionAllowed, readBounds, writeBounds, keptUserData, editMenu, zoomKey, folderDialog, pickedFolder } = require('./logic');
+const { desktopPort, webLink, localPage, permissionAllowed, readBounds, writeBounds, keptUserData, editMenu, zoomKey, folderDialog, pickedFolder, downloadTarget } = require('./logic');
 
 const testing = process.env.SB_DESKTOP_TEST === '1';
 const dev = process.env.SB_DESKTOP_DEV === '1';
@@ -75,6 +75,13 @@ function selectView(hash) {
 
 function openDesk() { selectView(''); }
 
+// 窗口在「本机」和「远程控制另一台电脑」之间切。切换本身由页面去做（它知道绑定了没有、连上了没有）。
+function toggleRemote() {
+  openDesk();
+  if (!ready || quitting || !localPage(win.webContents.getURL(), origin)) return;
+  win.webContents.send('sb:remote-toggle');
+}
+
 function notify(subject, body, onClick) {
   if (!Notification.isSupported()) return;
   const note = new Notification({ title: subject, body, icon });
@@ -104,6 +111,19 @@ function installBridge(login) {
     if (testing && process.env.SB_DESKTOP_TEST_PICK !== undefined)
       return pickedFolder({ canceled: false, filePaths: [process.env.SB_DESKTOP_TEST_PICK] });
     return pickedFolder(await dialog.showOpenDialog(win, options));
+  });
+  // 远程控制另一台电脑时，页面把那台电脑上的文件取过来交给这里存下（窗口本身不许下载，见 will-download）。
+  handle('sb:save-download', async (name, data) => {
+    if (!(data instanceof ArrayBuffer) || data.byteLength > 64 * 1024 * 1024) throw new Error('文件太大，没存下来');
+    const folder = testing ? path.join(process.env.SB_DESKTOP_LAB, 'downloads') : path.join(app.getPath('downloads'), '同桥');
+    await fs.promises.mkdir(folder, { recursive: true });
+    const target = downloadTarget(folder, name, fs.existsSync);
+    await fs.promises.writeFile(target.file, Buffer.from(data), { flag: 'wx' });
+    if (!testing) {
+      if (target.open) shell.openPath(target.file).then(problem => { if (problem) shell.showItemInFolder(target.file); });
+      else shell.showItemInFolder(target.file);
+    }
+    return target.file;
   });
   handle('sb:notify', (subject, body, id) => {
     if (win.isFocused() || typeof subject !== 'string' || typeof body !== 'string' ||
@@ -189,6 +209,7 @@ function setupTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开对话台', click: openDesk },
     { label: '同步设置', click: () => selectView('sync') },
+    { label: '切换本机 / 远程', click: toggleRemote },
     { type: 'separator' },
     { label: '退出（停止同步）', click: quit }
   ]));
