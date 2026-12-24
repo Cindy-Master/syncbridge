@@ -39,14 +39,17 @@ TOOLS = [
     _tool("thread_search", "按关键词找本对话的记录，返回编号和片段。", {"query": STRING, "limit": INTEGER}, ["query"]),
     _tool("delegate_capabilities", "看看可以把任务派给谁，各家有哪些模型（efforts 是这个模型能选的思考等级）、权限档位，这次会用哪一档。", {}),
     _tool("delegate_task", "派一个子任务。共用项目目录，只把 task 发给对方，不带历史，请别写口令。"
+          "派出去以后要追加指示、问进度，用 peer_send 发给它的 task_id。"
           "默认 async 会立刻给你编号，做完会叫醒你，没有别的事就结束本轮。wait 最多等 45 秒，超时仍会继续做。"
           "effort 是对方的思考等级，取值见 delegate_capabilities 里该模型的 efforts；不填时主对话的等级对方也有就沿用，否则用对方默认。",
           {"task": STRING, "provider": {"type": "string", "enum": ["claude", "codex", "antigravity", "dsh"]},
            "model": STRING, "effort": STRING, "title": STRING, "mode": {"type": "string", "enum": ["async", "wait"]},
            "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 45000}}, ["task", "provider"]),
-    _tool("peers_list", "列出可以发消息的其他对话（不是子任务）：编号、标题、项目目录、用的工具、是不是正在跑。"
-          "query 按标题或目录筛。", {"query": STRING, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
+    _tool("peers_list", "列出可以发消息的其他对话：同一个主对话下的主对话、子任务、孙任务排在前面（relation 写着关系，"
+          "子任务带 task_id），再是别的主对话。编号、标题、用的工具、是不是正在跑。query 按标题或目录筛。", {"query": STRING, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
     _tool("peer_send", "给另一个已有的对话发一条消息，对方用它自己的工具和权限处理：空着就马上开始；正在忙就插进它当前这一轮，它手上这一步做完就看到。"
+          "to 写对话编号；子任务也可以写 task_id。同一个主对话下的子任务、孙任务之间，以及和主对话之间都能发："
+          "给自己派的子任务发就是中途追加指示，它做完时照常通知你、不另送回信；子任务半路有问题也可以发给派它的对话。"
           "答完后回答会自动送回给你并叫醒你，不用轮询，没别的事就结束这一轮。"
           "回别的对话发来的消息也可以用它单独回：单独回过，这一轮的回答就不再自动送给对方。别把口令、密码写进去。",
           {"to": STRING, "text": STRING}, ["to", "text"]),

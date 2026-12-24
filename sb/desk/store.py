@@ -157,6 +157,12 @@ class Store:
                                 (status, time.time(), row["task_id"]))
                 return dict(row)
 
+    def task_by_id(self, task_id):
+        """按子任务编号找（不管是谁派的）。"""
+        with self.lock:
+            row = self.db.execute("SELECT * FROM delegated_tasks WHERE task_id=?", (task_id,)).fetchone()
+            return dict(row) if row else None
+
     def reopen_task(self, child_id):
         """子任务被同桥退出打断、重启后接着做：改回「进行中」，做完照常把结果交给派它的对话。"""
         with self.lock, self.db:

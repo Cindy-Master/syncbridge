@@ -1323,16 +1323,62 @@ class Desk:
 
     @_writing
     # ---------- 两个已有对话之间互相发消息 ----------
+    def _ancestors(self, tid):
+        """派这个对话的那一串：父、祖父……（主对话在最后）。"""
+        out, t = [], self.store.thread(tid)
+        while t and t["parent_id"] and len(out) < 10:
+            t = self.store.thread(t["parent_id"])
+            if t:
+                out.append(t)
+        return out
+
+    def _kin(self, tid):
+        """同一个主对话下能互相发消息的：主对话本身、它下面的子任务和孙任务（旁聊、已归档的不算）。
+        返回 [(对话, 关系)]，已取消的子任务也在里面（发的时候再拒），自己不在里面。"""
+        ups = self._ancestors(tid)
+        root = ups[-1] if ups else self.store.thread(tid)
+        mine = {c["id"] for c in self.store.families([tid]).get(tid, [])}
+        rows = [root] + self.store.families([root["id"]]).get(root["id"], [])
+        out = []
+        for t in rows:
+            if t["id"] == tid or t["archived"] or (t["kind"] and t["kind"] != "delegate"):
+                continue
+            if any(t["id"] == u["id"] for u in ups):
+                how = "派你的对话" if t["id"] == ups[0]["id"] else "主对话"
+            elif t["id"] in mine:
+                how = "你派的子任务" if t["parent_id"] == tid else "你派的子任务派的孙任务"
+            else:
+                how = "同一个主对话下的子任务"
+            out.append((t, how))
+        return out
+
+    def _depth(self, tid):
+        """主对话 0，子任务 1，孙任务 2。"""
+        return len(self._ancestors(tid))
+
     def peers(self, tid, query="", limit=30):
-        """可以发消息的其他对话：没归档的主对话（不含子任务和旁聊），最近活动的在前。"""
+        """可以发消息的其他对话：同一个主对话下的（主对话、子任务、孙任务，标着关系）排在前面，
+        再是别的没归档的主对话（别的主对话下的子任务和旁聊不列），最近活动的在前。"""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit 要在 1 到 100 之间")
         q = (query or "").strip().casefold()
         with self.cond:
             self._active_thread(tid)
-            rows = []
-            for t in self.store.threads(limit=500):
-                if t["id"] == tid or (q and q not in (t["title"] or "").casefold() and q not in (t["cwd"] or "").casefold()):
+            rows, seen = [], set()
+            kin = [(t, how) for t, how in self._kin(tid) if t.get("task_status") != "cancelled"]
+            for t, how in kin + [(t, "") for t in self.store.threads(limit=500)]:
+                if t["id"] == tid or t["id"] in seen or (q and q not in (t["title"] or "").casefold()
+                                                         and q not in (t["cwd"] or "").casefold()):
+                    continue
+                seen.add(t["id"])
+                if how:
+                    rows.append({"id": t["id"], "title": t["title"], "relation": how,
+                                 **({"task_id": t["task_id"], "task_status": t["task_status"]} if t.get("task_id") else {}),
+                                 "provider": t["provider"], "model": t["model"], "running": t["id"] in self.running,
+                                 "waiting": bool(self._waiting_count(t["id"])),
+                                 "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(t["updated"]))})
+                    if len(rows) >= limit:
+                        break
                     continue
                 rows.append({"id": t["id"], "title": t["title"], "cwd": t["cwd"], "provider": t["provider"],
                              "model": t["model"], "running": t["id"] in self.running,
@@ -1360,11 +1406,8 @@ class Desk:
         with self.cond:
             self._check_open()
             me = self._active_thread(tid)
-            target = self.store.thread(to)
-            if not target or target["archived"] or target["kind"]:
-                raise ValueError("找不到这个对话，或它不能收消息（已归档、是子任务或旁聊）")
-            if target["id"] == tid:
-                raise ValueError("不能给自己发")
+            target = self._peer_target(tid, to)
+            to = target["id"]
             provider = target["provider"]
         ok, why = self._available(provider) if provider in self.adapters else (False, "对方用的工具不可用")
         if not ok:
@@ -1396,6 +1439,24 @@ class Desk:
         return {"to": to, "title": target["title"], "status": status, "hop": hop,
                 "next": note + "答完会把回答送回来并叫醒你，不用轮询；没别的事就结束这一轮。"}
 
+    def _peer_target(self, tid, to):
+        """发消息的对象：对话编号，或子任务编号。子任务、孙任务只认同一个主对话下的；已取消的不收。调用方持有 cond。"""
+        target = self.store.thread(to)
+        if not target:
+            row = self.store.task_by_id(to)
+            target = self.store.thread(row["child_id"]) if row else None
+        if not target or target["archived"]:
+            raise ValueError("找不到这个对话，或它已归档")
+        if target["id"] == tid:
+            raise ValueError("不能给自己发")
+        if target["kind"]:
+            kin = {t["id"]: t for t, _ in self._kin(tid)}
+            if target["kind"] != "delegate" or target["id"] not in kin:
+                raise ValueError("子任务只能和同一个主对话下的对话互相发消息；旁聊和别的主对话下的子任务收不了")
+            if kin[target["id"]].get("task_status") == "cancelled":
+                raise ValueError("这个子任务已经取消了，收不了消息；要接着做就重新派一个")
+        return target
+
     def _nudge(self, tid, q):
         """刚排进去的这条（别的对话的消息或回信）：对话正在忙就插进它当前这一轮，手上这一步做完就读到。
         插不进（工具不支持中途插话、这一轮刚好结束、被别处先取走）就留在排队里，这一轮做完照常发。"""
@@ -1414,11 +1475,12 @@ class Desk:
             self._queue_event(tid)
         return user
 
-    def _peer_replies(self, tid, user, state, sent=None):
+    def _peer_replies(self, tid, user, state, sent=None, notified=None):
         """调用方持有 cond。这一轮里别的对话发来的消息（开头那条，和中途插进来的）：各自把回答放进对方的排队。
         sent：这一轮用 peer_send 单独发过的对象和时间。收到消息之后单独回过对方，就不再自动送：
         中途插进来的消息，这一轮剩下的回答多半是写给自己用户的（2026-12-22 一个对话已经单独回过另一个，
         轮末又把写给用户的进度和待拍板的问题当回信送了过去）。
+        notified：这一轮是子任务做完、已经通知了派它的对话；它中途追加的指示就不再另送一份回信（结果用 task_status 取）。
         返回 [(对方的编号, 排进去的那条)]。"""
         sent = sent or {}
         if self.closing:
@@ -1427,7 +1489,8 @@ class Desk:
         asked = [i for i in items if i["kind"] == "user" and i["ordinal"] >= user["ordinal"]
                  and isinstance(i["data"].get("peer"), dict) and (i["id"] == user["id"] or i["data"].get("steer"))]
         return [r for r in (self._peer_reply(tid, ask, state, items) for ask in asked
-                            if sent.get(ask["data"]["peer"].get("from"), 0) < ask["created"]) if r]
+                            if sent.get(ask["data"]["peer"].get("from"), 0) < ask["created"]
+                            and ask["data"]["peer"].get("from") != notified) if r]
 
     def _peer_reply(self, tid, user, state, items):
         peer = user["data"]["peer"]
@@ -2356,7 +2419,7 @@ class Desk:
                     self.clear_suggestion(tid)
                 wake = self._complete_task(tid, "stopped" if run.get("stopping") else state,
                                            run.get("suppress_wake")) if t["kind"] == "delegate" else None
-                replies = self._peer_replies(tid, user, state, run.get("peer_sent") or {})
+                replies = self._peer_replies(tid, user, state, run.get("peer_sent") or {}, notified=wake)
                 self._publish(tid, "turn", {"state": state})
             if wake:
                 self._drain(wake)   # 子任务做完的通知照旧：主对话正在忙就等它这一轮做完
