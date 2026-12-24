@@ -428,6 +428,9 @@ class Desk:
             with self.cond:
                 if not self.closing and not sink.cancelled.is_set() and self._suggestion_tokens.get(tid) is token:
                     self._suggestions[tid] = value
+                    # 告诉页面「建议到了」：Claude 的建议是一轮答完后才另外生成的，晚几秒；
+                    # 页面原来只在一轮结束时问一次（Codex 另外再问几次），晚到的常常要切走再切回来才看得到
+                    self._publish(tid, "suggestion", {})
         return receive
 
     def _check_open(self):

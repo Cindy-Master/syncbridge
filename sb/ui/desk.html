@@ -3820,6 +3820,7 @@ async function poll(gen){
         cur.mode = d.mode;
         if (sel.provider === cur.provider) setSelection(sel.provider, sel.model, d.mode);
       }
+      else if (e.type === "suggestion"){ if (!running && !suggestion && !input.value) suggestNext(); }
       else if (e.type === "notice") $("col").insertBefore(h("div", {class: "note"}, d.text), $("col").querySelector("#live, [data-ask]"));
       else if (e.type === "turn"){
         running = d.state === "started" ? {provider: d.provider} : null;
@@ -3927,28 +3928,27 @@ function hideSuggestion(){
   input.placeholder = originalPlaceholder();
   input.removeAttribute("data-suggestion");
 }
+const suggestionFits = () => suggestionsOn && !input.value && !pending.length && !quotes.length && !reviews.length &&
+  !running && !queue.length && !sending.has(cur?.id);
+function showSuggestion(text){
+  suggestion = input.placeholder = text;
+  input.dataset.suggestion = "yes";
+}
+// 一轮做完时问一次；建议晚到时电脑会推一个 suggestion 事件，再问一次（不再隔几秒反复去问）
 function suggestNext(){
   hideSuggestion();
   const thread = cur.id, version = suggestionVersion;
   const latest = [...items.values()].reverse().find(i => i.kind === "user" && !i.data?.subagent);
   if (!latest || latest.provider !== sel.provider || !["claude","codex"].includes(sel.provider)) return;
   if (latest.data?.turn?.state && latest.data.turn.state !== "done") return;
-  const eligible = () => version === suggestionVersion && cur?.id === thread && suggestionsOn &&
-    !input.value && !pending.length && !quotes.length && !reviews.length && !running && !queue.length;
-  const justFinished = !latest.data?.turn?.ended || Date.now() / 1000 - latest.data.turn.ended < 20;
-  const delays = sel.provider === "codex" && justFinished ? [500,1000,2000,3000,4000,5000] : [];
-  async function sample(){
+  const eligible = () => version === suggestionVersion && cur?.id === thread && suggestionFits();
+  (async () => {
     if (!eligible()) return;
     try {
       const r = await api("/api/desk/suggestion?thread=" + encodeURIComponent(thread));
-      if (!eligible()) return;
-      if (r.suggestion){
-        suggestion = input.placeholder = r.suggestion;
-        input.dataset.suggestion = "yes";
-      } else if (delays.length) suggestionTimer = setTimeout(sample,delays.shift());
+      if (eligible() && r.suggestion) showSuggestion(r.suggestion);
     } catch {} // 建议拿不到时仍可正常输入
-  }
-  sample();
+  })();
 }
 function textChanged(){
   hideSuggestion();
