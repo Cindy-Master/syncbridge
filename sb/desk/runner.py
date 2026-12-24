@@ -1513,6 +1513,8 @@ class Desk:
         message = f"【对话「{title}」（编号 {tid}）的回信】\n" + (answer or "（对方没有文字回答）")
         q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title, "hop": peer.get("hop", 0)}},
                                  src["provider"], src["model"], src["mode"])
+        # 在这边标一行：这段回答是写给对方的，送过去了（原来看着跟普通回答一样，像是没回对方，2026-12-23 用户问）
+        self._notice(tid, f"上面的回答已作为回信送给「{src['title'] or '（未命名）'}」")
         self._wake_event(src["id"], message=True)
         self._queue_event(src["id"])
         return src["id"], q
