@@ -1420,8 +1420,11 @@ class Desk:
         with self.cond:
             self._check_open()
             hop = self._peer_hop(tid) + 1
-            if hop > PEER_HOPS:
-                raise ValueError(f"你们已经连着来回 {PEER_HOPS} 次了，用户一直没插话。先停下，把情况告诉用户。")
+            # 同一个主对话下面（主对话、子任务、孙任务之间）是在分工干活，放宽到 PEER_FAMILY_HOPS；
+            # 和别的主对话之间照旧 PEER_HOPS（防两个不相干的 AI 聊个没完）
+            limit = PEER_FAMILY_HOPS if any(k["id"] == target["id"] for k, _ in self._kin(tid)) else PEER_HOPS
+            if hop > limit:
+                raise ValueError(f"你们已经连着来回 {limit} 次了，用户一直没插话。先停下，把情况告诉用户。")
             target = self.store.thread(to)
             title = me["title"] or "（未命名）"
             message = (f"【来自对话「{title}」（编号 {tid}）的消息】\n{text}\n\n"
@@ -2490,6 +2493,7 @@ class Desk:
 
 
 PEER_HOPS = 6   # 两个对话之间连着来回几次（中间用户没说话）就停下，免得两个 AI 没完没了
+PEER_FAMILY_HOPS = 20   # 同一个主对话下面（主对话、子任务、孙任务之间）放宽到这么多次（2026-12-23 用户同意）
 
 
 # 用户在手机上发的消息，交给工具时另外带上这一段（不进记录、不进交接的历史）。没有它，工具以为用户
