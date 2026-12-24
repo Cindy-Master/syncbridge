@@ -1352,6 +1352,11 @@ class Desk:
             out.append((t, how))
         return out
 
+    def _cancelled_task(self, tid):
+        """已取消的子任务：不再自动回信，也不收别的对话的消息、回信和通知（不会被叫醒）。调用方持有 cond。"""
+        t = self.store.thread(tid)
+        return bool(t and t["kind"] == "delegate" and (self.store.task_of_child(tid) or {}).get("status") == "cancelled")
+
     def _depth(self, tid):
         """主对话 0，子任务 1，孙任务 2。"""
         return len(self._ancestors(tid))
@@ -1462,7 +1467,7 @@ class Desk:
         插不进（工具不支持中途插话、这一轮刚好结束、被别处先取走）就留在排队里，这一轮做完照常发。"""
         with self.cond:
             run = self.running.get(tid)
-            if not run or self.closing:
+            if not run or self.closing or run.get("stopping") or self._cancelled_task(tid):
                 return None
             provider = run["provider"]
         if not getattr(self.adapters.get(provider), "can_steer", True):
@@ -1495,7 +1500,7 @@ class Desk:
     def _peer_reply(self, tid, user, state, items):
         peer = user["data"]["peer"]
         src = self.store.thread(peer.get("from", ""))
-        if not src or src["archived"]:
+        if not src or src["archived"] or self._cancelled_task(src["id"]):
             return None
         me = self.store.thread(tid) or {}
         texts = [i["text"] for i in items       # 子代理说的话不算：那是它们自己干活的过程
@@ -1640,7 +1645,7 @@ class Desk:
         if suppress or self.closing or key in self._waiting_tasks:
             return
         t = self.store.thread(parent)
-        if not t or t["archived"] or self.running.get(parent, {}).get("stopping"):
+        if not t or t["archived"] or self.running.get(parent, {}).get("stopping") or self._cancelled_task(parent):
             return
         outcome = {"done": "做完了", "failed": "失败了", "cancelled": "已取消"}[status]
         message = f"子任务「{task['title']}」{outcome}（编号 {key}），用 task_status 取结果。"
@@ -1901,6 +1906,13 @@ class Desk:
             if not t or (not qid and t["queue_paused"]):
                 return None
             q = self.store.queue(tid)
+            if self._cancelled_task(tid) and any(_follows_thread(x["data"]) for x in q):
+                # 已取消的子任务：别的对话的消息、回信、通知一律不送，丢掉（用户本人打进来的照旧）
+                for x in q:
+                    if _follows_thread(x["data"]):
+                        self.store.queue_remove(x["id"])
+                self._queue_event(tid)
+                q = self.store.queue(tid)
             head = next((x for x in q if qid is None or x["id"] == qid), None)
             if not head:
                 return None
@@ -2431,7 +2443,10 @@ class Desk:
                     self.clear_suggestion(tid)
                 wake = self._complete_task(tid, "stopped" if run.get("stopping") else state,
                                            run.get("suppress_wake")) if t["kind"] == "delegate" else None
-                replies = self._peer_replies(tid, user, state, run.get("peer_sent") or {}, notified=wake)
+                # 被取消的子任务停下时不回信：它这一轮里问过它的兄弟子任务刚被一起停掉，
+                # 「对方这一轮被停下了」一送过去又把它们叫醒（2026-12-23 实测：一组停了 8 个，5 个又自己跑起来）
+                replies = [] if self._cancelled_task(tid) else self._peer_replies(
+                    tid, user, state, run.get("peer_sent") or {}, notified=wake)
                 self._publish(tid, "turn", {"state": state})
             if wake:
                 self._drain(wake)   # 子任务做完的通知照旧：主对话正在忙就等它这一轮做完

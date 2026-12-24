@@ -157,6 +157,12 @@ class Store:
                                 (status, time.time(), row["task_id"]))
                 return dict(row)
 
+    def task_of_child(self, child_id):
+        """这个子任务对话对应的那条派活记录。"""
+        with self.lock:
+            row = self.db.execute("SELECT * FROM delegated_tasks WHERE child_id=?", (child_id,)).fetchone()
+            return dict(row) if row else None
+
     def task_by_id(self, task_id):
         """按子任务编号找（不管是谁派的）。"""
         with self.lock:
