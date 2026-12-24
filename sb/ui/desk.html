@@ -3921,9 +3921,11 @@ function askRewind(item){
 const originalPlaceholder = () => window.sbMobile ? "要做什么？点回形针可以加图片和文件" : "要做什么？可以拖文件进来、粘贴截图；" +
   (prefs.sendKey === "ctrl" ? "Ctrl+Enter 发送，Enter 换行" : "Enter 发送，Shift+Enter 换行");
 let suggestion = "", suggestionTimer, suggestionVersion = 0, suggestionsOn = true;
-function hideSuggestion(){
+let heldSuggestion = null;   // 打字时先收起来的那句提示：删回空（这一轮没变）就放回去
+function hideSuggestion(keep = false){
   clearTimeout(suggestionTimer);
   suggestionVersion++;
+  if (!keep) heldSuggestion = null;
   suggestion = "";
   input.placeholder = originalPlaceholder();
   input.removeAttribute("data-suggestion");
@@ -3951,7 +3953,9 @@ function suggestNext(){
   })();
 }
 function textChanged(){
-  hideSuggestion();
+  if (suggestion) heldSuggestion = {thread: cur?.id, text: suggestion};
+  hideSuggestion(true);
+  if (!input.value && heldSuggestion && heldSuggestion.thread === cur?.id && suggestionFits()) showSuggestion(heldSuggestion.text);
   grow(); $("m-stash").hidden = true;
   if (!cur) return;
   drafts.get(cur.id).text = input.value; saveText(cur.id);
