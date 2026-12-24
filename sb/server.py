@@ -500,6 +500,20 @@ def _sidebar_post(desk, action, body):
     return {}
 
 
+# 转发对方的页面时写进去的一小段：告诉页面它是被远程打开的；再兜底给一个「回到本机」。
+# 页面是对方那台电脑的同桥给的：它要是旧版，不认识「远程」，页面里就没有「回到本机」，托盘菜单的切换它也不理，
+# 窗口会一直停在远程里。所以这个按钮由本机这边加，不看对方是什么版本（对方页面自己画了切换条就不加）。
+_REMOTE_MARK = """<script>window.sbRemote=__INFO__;
+addEventListener("load",function(){setTimeout(function(){
+if(document.getElementById("remote-bar")||document.getElementById("remote-leave-fallback"))return;
+var leave=function(){fetch("/api/remote/leave",{method:"POST"}).finally(function(){location.replace("/")})};
+var b=document.createElement("button");b.id="remote-leave-fallback";b.textContent="回到本机";b.title="对方电脑上的同桥是旧版，装新版后这里会换成完整的切换条";
+b.style.cssText="position:fixed;left:12px;bottom:56px;z-index:2147483647;padding:6px 14px;border-radius:8px;border:1px solid #888;background:#fff;color:#111;font:13px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px #0003";
+b.onclick=leave;document.body.appendChild(b);
+if(typeof remoteToggle==="undefined"&&window.sbDesktop&&sbDesktop.onRemoteToggle)sbDesktop.onRemoteToggle(leave);
+},3000)});</script>"""
+
+
 def _remote_down(label: str, why: str) -> str:
     """窗口在「远程」里、对方连不上时给的一页：说清原因，能重试、能回本机。"""
     import html as _html
@@ -585,7 +599,7 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 return self._json({"error": str(e)}, 502)
             if page and ctype.split(";")[0].strip() == "text/html":
                 # 告诉对方的页面：它是被另一台电脑远程打开的（文件要下载过来、选文件夹的窗口不能用……）
-                mark = "<script>window.sbRemote=" + json.dumps({"label": r.view().get("label", "")}, ensure_ascii=False).replace("<", "\\u003c") + "</script>"
+                mark = _REMOTE_MARK.replace("__INFO__", json.dumps({"label": r.view().get("label", "")}, ensure_ascii=False).replace("<", "\\u003c"))
                 html = data.decode("utf-8", "replace")
                 at = html.find("<head>")
                 data = (html[:at + 6] + mark + html[at + 6:] if at >= 0 else mark + html).encode("utf-8")
