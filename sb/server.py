@@ -421,7 +421,7 @@ class _DeskSettings:
 
 
 # 手机端的绑定和开关，只给电脑上的页面用。
-_REMOTE = {"remote/pair": {"code": str, "label": str}, "remote/unpair": {}, "remote/enter": {}}
+_REMOTE = {"remote/pair": {"code": str, "label": str}, "remote/unpair": {}, "remote/enter": {}, "remote/probe": {}}
 _MOBILE = {"mobile/config": {"url": str, "on": bool}, "mobile/add": {}, "mobile/cancel": {}, "mobile/remove": {"dev": str}}
 
 # 参数按白名单接收。多模型只认新建流程已经保存的对话编号。
@@ -511,21 +511,82 @@ var b=document.createElement("button");b.id="remote-leave-fallback";b.textConten
 b.style.cssText="position:fixed;left:12px;bottom:56px;z-index:2147483647;padding:6px 14px;border-radius:8px;border:1px solid #888;background:#fff;color:#111;font:13px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px #0003";
 b.onclick=leave;document.body.appendChild(b);
 if(typeof remoteToggle==="undefined"&&window.sbDesktop&&sbDesktop.onRemoteToggle)sbDesktop.onRemoteToggle(leave);
-},3000)});</script>"""
+},3000)});
+(function(){
+var raw=window.fetch,last=null,text="null",link;
+function ask(){return raw.call(window,"/api/remote/health").then(function(r){return r.ok?r.json():null}).then(function(d){
+if(d){var t=JSON.stringify(d.health===undefined?null:d.health);
+if(t!==text){text=t;last=JSON.parse(t);if(typeof link.onhealth==="function"){try{link.onhealth(last)}catch(e){console.error(e)}}}}
+return d},function(){return null})}
+link=window.sbLink={kind:"pc",onhealth:null,health:function(){return last},
+probe:function(){raw.call(window,"/api/remote/probe",{method:"POST"}).then(ask,function(){})}};
+function look(){if(!document.hidden)ask()}
+setInterval(look,2000);document.addEventListener("visibilitychange",look);ask();
+window.fetch=function(input,init){
+if(!init||typeof init.sbStage!=="function")return raw.apply(window,arguments);
+var tell=init.sbStage,tag="",bytes=crypto.getRandomValues(new Uint8Array(12)),opts=Object.assign({},init),seen=0,done=false,i;
+for(i=0;i<bytes.length;i++)tag+=(bytes[i]+256).toString(16).slice(1);
+delete opts.sbStage;
+opts.headers=new Headers(init.headers||(input instanceof Request?input.headers:undefined));opts.headers.set("X-SB-Req",tag);
+var timer=setInterval(function(){ask().then(function(d){
+var at=done||!d||!d.stages?0:d.stages[tag]==="host"?2:d.stages[tag]==="relay"?1:0;
+while(seen<at){seen++;try{tell(seen===1?"relay":"host")}catch(e){console.error(e)}}})},400);
+var stop=function(){done=true;clearInterval(timer)},going=raw.call(window,input,opts);
+going.then(stop,stop);
+return going};
+})();</script>"""
 
-
-def _remote_down(label: str, why: str) -> str:
-    """窗口在「远程」里、对方连不上时给的一页：说清原因，能重试、能回本机。"""
-    import html as _html
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>同桥 · 远程</title>
-<style>body{{font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;
-background:#f6f6f7;color:#1c1c1f}}@media(prefers-color-scheme:dark){{body{{background:#0b0b0d;color:#e8e8ec}}}}
-main{{max-width:520px;padding:24px;text-align:center}}button{{font:inherit;padding:8px 18px;margin:8px 6px;border-radius:8px;
-border:1px solid #8884;background:transparent;color:inherit;cursor:pointer}}</style></head><body><main>
-<h2>连不上「{_html.escape(label or "另一台电脑")}」</h2><p id="why">{_html.escape(why)}</p>
+# 窗口在「远程」里、对方连不上时给的那一页。四步从前往后列出来：过了的打勾，卡住的那一步下面写原因。
+_REMOTE_DOWN = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>同桥 · 远程</title>
+<style>body{font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;
+background:#f6f6f7;color:#1c1c1f;--ok:#1a7f37;--bad:#c62828;--dim:#6b6b76;--line:#8884}
+@media(prefers-color-scheme:dark){body{background:#0b0b0d;color:#e8e8ec;--ok:#4cc38a;--bad:#ff7b72;--dim:#9a9aa6}}
+main{width:min(520px,100vw);box-sizing:border-box;padding:24px;text-align:center}button{font:inherit;padding:8px 18px;margin:8px 6px;border-radius:8px;
+border:1px solid #8884;background:transparent;color:inherit;cursor:pointer}
+ol{list-style:none;margin:18px 0;padding:0;text-align:left;border:1px solid var(--line);border-radius:10px}
+li{display:grid;grid-template-columns:22px 1fr auto;gap:0 8px;padding:9px 14px;border-top:1px solid var(--line)}li:first-child{border-top:0}
+li i{font-style:normal;font-weight:700}li em{font-style:normal;font-size:13px;color:var(--dim)}
+li small{grid-column:2/4;font-size:13px;color:var(--dim)}
+li.ok i{color:var(--ok)}li.bad i,li.bad em{color:var(--bad)}li.todo{color:var(--dim)}</style></head><body><main>
+<h2>连不上「__LABEL__」</h2><p id="why">__WHY__</p><ol id="steps" hidden></ol>
 <button onclick="location.reload()">再试一次</button>
-<button id="back" onclick="fetch('/api/remote/leave',{{method:'POST'}}).finally(()=>location.replace('/'))">回到本机</button>
-</main></body></html>"""
+<button id="back" onclick="fetch('/api/remote/leave',{method:'POST'}).finally(()=>location.replace('/'))">回到本机</button>
+</main><script>(function(){
+var first=__DATA__,down=false,order=["net","relay","host","handshake"],names=["这台电脑的网络","中转服务器","另一台电脑","建立连接"];
+function took(n){return n==null?"":n<1000?n+" 毫秒":(n/1000).toFixed(1)+" 秒"}
+function ready(h){return !!h&&h.state==="online"&&h.step==="ready"}
+function draw(h){
+var list=document.getElementById("steps"),p=document.getElementById("why");
+if(!h||h.state==="revoked"||h.state==="off"){list.hidden=true;p.hidden=false;p.textContent=(h&&h.why)||first.why;return}
+var at=h.step==="ready"?4:Math.max(0,order.indexOf(h.step));
+list.textContent="";
+names.forEach(function(name,i){
+var li=document.createElement("li"),mark=document.createElement("i"),label=document.createElement("span"),note=document.createElement("em");
+var trying=i===at&&(h.step==="handshake"||!h.code);
+li.className=i<at?"ok":i>at?"todo":trying?"wait":"bad";
+mark.textContent=i<at?"✓":i>at?"·":trying?"…":"✕";
+label.textContent=name;
+note.textContent=i<at?(i===1?took(h.relay_ms):i===2?took(h.host_ms):""):i>at?"":trying?"正在进行":"卡在这里";
+li.append(mark,label,note);
+if(i===at&&h.why){var why=document.createElement("small");why.textContent=h.why;li.appendChild(why)}
+list.appendChild(li)});
+list.hidden=false;p.hidden=at<4;p.textContent=first.why}
+function look(){if(document.hidden)return;
+fetch("/api/remote/health").then(function(r){if(r.status===403)location.replace("/");return r.ok?r.json():null}).then(function(d){
+if(!d)return;
+if(ready(d.health)){if(down)location.reload();return}
+down=true;draw(d.health)}).catch(function(){})}
+draw(first.health);down=!ready(first.health);
+setInterval(look,3000);document.addEventListener("visibilitychange",look);
+})();</script></body></html>"""
+
+
+def _remote_down(label: str, why: str, health: dict | None = None) -> str:
+    """窗口在「远程」里、对方连不上时给的一页：一步步列出走到了哪、卡在哪，能重试、能回本机；连上了它自己重新载入。"""
+    import html as _html
+    parts = {"LABEL": _html.escape(label or "另一台电脑"), "WHY": _html.escape(why),
+             "DATA": json.dumps({"health": health, "why": why}, ensure_ascii=False).replace("<", "\\u003c")}
+    return re.sub("__(LABEL|WHY|DATA)__", lambda m: parts[m.group(1)], _REMOTE_DOWN)
 
 
 def make_server(app: App, port: int) -> ThreadingHTTPServer:
@@ -589,13 +650,27 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 r.leave()
                 return self._send(200, b'{"ok": true}', cookie=f"{REMOTE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
             if path == "/api/remote":
-                return self._json({**r.view(), "inside": True})
+                return self._json({**r.view(), "inside": True, "health": r.health()})
+            # 连得怎么样、重新检测：问的是这台电脑到对方的这条路，本机自己答，不转给对方
+            if path == "/api/remote/health" and method == "GET":
+                return self._json(r.pulse())
+            if path == "/api/remote/probe" and method == "POST":
+                r.probe()
+                return self._json({})
             page = method == "GET" and path in ("/", "/desk", "/desk.html")
+            if page:            # 明知道这会儿不通，就不去试了（试要十几秒，窗口里一片空白）：直接说卡在哪，通了那一页自己会重新载入
+                health = r.health()
+                if health and health["state"] != "online":
+                    return self._send(200, _remote_down(r.view().get("label", ""), health["why"], health).encode("utf-8"),
+                                      "text/html; charset=utf-8")
+            # 页面想知道这个请求走到哪了，就给它起个标记放在这个头里（只在本机用，不转给对方）
+            tag = self.headers.get("X-SB-Req") or ""
             try:
-                status, ctype, data = r.request(method, self.path, body)
+                status, ctype, data = r.request(method, self.path, body, tag if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", tag) else "")
             except RemoteError as e:
                 if page:        # 连不上：给一页说明，能重试、能回本机（不然窗口就卡在一片空白上）
-                    return self._send(200, _remote_down(r.view().get("label", ""), str(e)).encode("utf-8"), "text/html; charset=utf-8")
+                    return self._send(200, _remote_down(r.view().get("label", ""), str(e), r.health()).encode("utf-8"),
+                                      "text/html; charset=utf-8")
                 return self._json({"error": str(e)}, 502)
             if page and ctype.split(";")[0].strip() == "text/html":
                 # 告诉对方的页面：它是被另一台电脑远程打开的（文件要下载过来、选文件夹的窗口不能用……）
@@ -808,7 +883,11 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 if u.path == "/api/remote":
                     if not self._local_page():
                         return self._json({"error": "只接受本机页面操作"}, 403)
-                    return self._json({**remote().view(), "inside": False})
+                    return self._json({**remote().view(), "inside": False, "health": remote().health()})
+                if u.path == "/api/remote/health":
+                    if not self._local_page():
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    return self._json(remote().pulse())
                 if u.path == "/api/usage/quota":
                     # ThreadingHTTPServer 每个连接单独处理，查询时不持有 app.lock。
                     result = quota.quotas(app)
@@ -1018,6 +1097,9 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                             secret = remote().enter()
                             return self._send(200, b'{"ok": true}',
                                               cookie=f"{REMOTE_COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict")
+                        if act == "remote/probe":       # 设置页点「重新检测」
+                            remote().probe()
+                            return self._json({})
                         out = {"ok": True, **(remote().pair(**b) if act == "remote/pair" else remote().unpair())}
                     except RemoteError as e:
                         raise UserError(str(e)) from None
