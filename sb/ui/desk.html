@@ -256,6 +256,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .child-toggle,.child-link{display:block;font-size:12px;color:var(--sub);text-align:left;max-width:100%;padding:4px 6px}
 .child-link{margin-left:8px;border-left:2px solid var(--line);max-width:calc(100% - 8px)}
 .child-link{display:flex;gap:6px;align-items:center;width:calc(100% - 8px)} .child-link .cl-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.child-link.deep{margin-left:22px;width:calc(100% - 22px);max-width:calc(100% - 22px)}
 .child-link .cl-s,.child-link .cl-i{flex:none} .child-link.live .cl-s{color:var(--accent)} .child-link .cl-i svg{width:13px;height:13px;vertical-align:-2px}
 .task-card{display:flex;align-items:center;gap:8px;max-width:100%;text-align:left;margin:12px 0;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);overflow-wrap:anywhere}
 .task-card:hover,.task-card.pending{border-color:var(--accent);background:var(--accent-weak)}
@@ -765,6 +766,17 @@ const taskLabels = {working:"进行中", done:"做完", failed:"失败", cancell
 function childState(t){
   return t.waiting ? "等你确认" : t.running ? "进行中" : taskLabels[t.task_status] || "空闲";
 }
+function childOrder(root, kids){
+  const live = c => c.running || c.waiting, under = new Map(), out = [];
+  for (const c of kids){ if (!under.has(c.parent_id)) under.set(c.parent_id, []); under.get(c.parent_id).push(c); }
+  const place = (pid, depth) => {
+    const rows = under.get(pid) || [];
+    for (const c of [...rows.filter(live), ...rows.filter(c => !live(c))]){ out.push([c, depth]); place(c.id, depth + 1); }
+  };
+  place(root, 0);
+  for (const c of kids) if (!out.some(([x]) => x === c)) out.push([c, 1]);
+  return out;
+}
 function childLinks(t){
   // 取消了的子任务不在侧栏挂着、也不计数（还没真停下的照样列着）；要看它，从主对话里那张「派给 …」卡片点进去
   const kids = (t.children || []).filter(c => !(c.kind === "delegate" && c.task_status === "cancelled" && !c.running && !c.waiting));
@@ -779,10 +791,11 @@ function childLinks(t){
     }}, open ? "▾ " : "▸ ", [count, side ? "旁聊 " + side : ""].filter(Boolean).join(" · ")),
     // 状态单独放右边、标题放不下打省略号：原来状态接在标题后面，侧栏一窄就和标题后半截一起被裁掉，
     // 「某某训练」和「某某训练（第二版）」看着一样、哪个在跑也看不出（2026-12-22 用户截图）。在跑的排前面。
-    open ? [...kids.filter(c => c.running || c.waiting), ...kids.filter(c => !(c.running || c.waiting))].map(c => {
+    // 孙任务排在派它的子任务下面、缩进一格（上级取消了不列时放在最后）
+    open ? childOrder(t.id, kids).map(([c, depth]) => {
       const name = (c.kind === "delegate" ? NAMES[c.provider] : "旁聊") + " · " + c.title, state = childState(c);
       const who = c.kind === "delegate" ? h("span", {class:"cl-i", "aria-label":NAMES[c.provider]}, picon(c.provider)) : h("span", {class:"cl-i"}, "旁聊");
-      return h("button", {class:"ghost child-link" + (c.running || c.waiting ? " live" : ""), title:name + " · " + state, "data-child":c.id, onclick:async () => {
+      return h("button", {class:"ghost child-link" + (c.running || c.waiting ? " live" : "") + (depth ? " deep" : ""), title:name + " · " + state, "data-child":c.id, onclick:async () => {
         if (cur?.id !== t.id || page) await openThread(t.id);
         if (cur?.id === t.id) setPanel(true, {kind:"side", id:c.id});
       }}, who, h("span", {class:"cl-t"}, c.title), h("span", {class:"cl-s"}, state));

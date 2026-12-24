@@ -1518,7 +1518,9 @@ class Desk:
             parent = self._active_thread(tid)
             for p in providers:
                 p["effective_mode"] = self._ceiling(parent, p["id"])
-        return {"providers": providers}
+            deep = self._depth(tid) >= 2
+        return {"providers": providers, "can_delegate": not deep,
+                **({"note": "你是孙任务，不能再派子任务：最多派到孙任务这一层"} if deep else {})}
 
     @_writing
     def _model_efforts(self, provider, model):
@@ -1559,6 +1561,8 @@ class Desk:
         with self.cond:
             self._check_open()
             parent = self._active_thread(tid)
+            if self._depth(tid) >= 2:
+                raise ValueError("孙任务不能再派子任务：最多派到孙任务这一层")
             if self.running.get(tid, {}).get("stopping"):
                 raise ValueError("主对话正在停止")
             tier = self._ceiling(parent, provider)

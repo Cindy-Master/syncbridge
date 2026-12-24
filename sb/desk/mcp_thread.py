@@ -39,7 +39,7 @@ TOOLS = [
     _tool("thread_search", "按关键词找本对话的记录，返回编号和片段。", {"query": STRING, "limit": INTEGER}, ["query"]),
     _tool("delegate_capabilities", "看看可以把任务派给谁，各家有哪些模型（efforts 是这个模型能选的思考等级）、权限档位，这次会用哪一档。", {}),
     _tool("delegate_task", "派一个子任务。共用项目目录，只把 task 发给对方，不带历史，请别写口令。"
-          "派出去以后要追加指示、问进度，用 peer_send 发给它的 task_id。"
+          "子任务也能再派（孙任务），孙任务不能再派。派出去以后要追加指示、问进度，用 peer_send 发给它的 task_id。"
           "默认 async 会立刻给你编号，做完会叫醒你，没有别的事就结束本轮。wait 最多等 45 秒，超时仍会继续做。"
           "effort 是对方的思考等级，取值见 delegate_capabilities 里该模型的 efforts；不填时主对话的等级对方也有就沿用，否则用对方默认。",
           {"task": STRING, "provider": {"type": "string", "enum": ["claude", "codex", "antigravity", "dsh"]},
