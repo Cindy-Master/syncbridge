@@ -12,12 +12,14 @@
   --text:#e8e8ec; --sub:#a0a0a8; --faint:#6f6f78; --me:#232327;
   --accent:#3b82f6; --accent-weak:#172a4a; --ok:#22c55e; --warn:#f59e0b; --warn-weak:#3a2a0c; --bad:#ef4444; --bad-weak:#3a1414;
   --claude:#d97757; --codex:#10a37f; --agy:#5b8def; --dsh:#4d6bfe;
+  --slow:#eab308; --worse:#f97316;
   --mono:Consolas,"Cascadia Mono",monospace;
 }
 :root[data-theme="light"]{ color-scheme: light;
     --bg:#ffffff; --side:#f6f6f7; --card:#ffffff; --card2:#f3f3f5; --hover:#ececef; --sel:#e4e4e8; --line:#e2e2e6;
     --text:#18181b; --sub:#55555e; --faint:#9a9aa3; --me:#f0f0f2;
-    --accent:#2563eb; --accent-weak:#e3ecfe; --ok:#16a34a; --warn:#b45309; --warn-weak:#fdf0d8; --bad:#dc2626; --bad-weak:#fde5e5; }
+    --accent:#2563eb; --accent-weak:#e3ecfe; --ok:#16a34a; --warn:#b45309; --warn-weak:#fdf0d8; --bad:#dc2626; --bad-weak:#fde5e5;
+    --slow:#ca8a04; --worse:#ea580c; }
 *{box-sizing:border-box}
 [hidden]{display:none !important}   /* 带 display 的样式不能盖过「隐藏」 */
 html,body{height:100%}
@@ -280,6 +282,44 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .remote-bar{display:flex;align-items:center;gap:8px;margin:0 12px 8px;padding:6px 10px;border:1px solid var(--line);border-radius:10px;font-size:12.5px}
 .remote-bar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .remote-bar button{flex:none;padding:3px 10px;font-size:12.5px} .remote-bar.on{border-color:var(--accent);background:var(--accent-weak)}
+/* ---------- 连接状态：只有手机壳、电脑远程端里才有（它们给了页面 window.sbLink）；直接在被控电脑上打开时这些都不出现 ---------- */
+.link-pill{flex:none;display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;padding:2px 8px;border:1px solid transparent;border-radius:999px;
+  background:none;color:var(--sub);font-size:12px;font-weight:400;line-height:1.6;white-space:nowrap;font-variant-numeric:tabular-nums}
+.link-pill:hover,.link-pill[aria-expanded=true]{background:var(--hover);color:var(--text)}
+.link-pill .lk-t{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* 圆点不只靠颜色分：好是实心圆，很慢是菱形，没通是空心圈；文字本身也写明了 */
+.lk-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--faint)}
+.link-pill.good .lk-dot{background:var(--ok)} .link-pill.slow .lk-dot{background:var(--slow)}
+.link-pill.worse .lk-dot{background:var(--worse);border-radius:1px;transform:rotate(45deg)}
+.link-pill.down .lk-dot,.link-pill.none .lk-dot{background:none;border:2px solid var(--bad)} .link-pill.none .lk-dot{border-color:var(--faint)}
+.link-pill.trying .lk-dot{animation:pulse 1.2s infinite}
+.link-pill.slow,.link-pill.worse{color:var(--text)} .link-pill.down{color:var(--bad);background:var(--bad-weak)}
+.brand .link-pill{margin-left:auto} .top .link-pill{max-width:42vw}
+.link-pill[data-at=float]{position:fixed;top:11px;right:8px;z-index:8}
+/* 切换条里另起一行：名字和「回到本机」已经把一行占满了 */
+.remote-bar.has-link{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:2px}
+.remote-bar .link-pill{grid-column:1 / -1;justify-self:start;padding:1px 8px;margin-left:-9px;font-size:12px}
+#link-panel{position:fixed;z-index:25;width:min(330px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;background:var(--card);
+  border:1px solid var(--line);border-radius:14px;padding:11px 14px 12px;box-shadow:0 12px 40px #0006;font-size:13px}
+#link-panel h4{margin:0 0 6px;font-size:13.5px;font-weight:600}
+.lk-row{display:flex;align-items:baseline;gap:8px;padding:4px 0}
+.lk-row .lk-m{flex:none;width:15px;text-align:center;font-weight:700} .lk-row .lk-n{min-width:0} .lk-row .lk-s{flex:none;font-size:12px}
+.lk-row .lk-v{flex:none;margin-left:auto;color:var(--sub);font-size:12px;font-variant-numeric:tabular-nums}
+.lk-row.ok .lk-m,.lk-row.ok .lk-s{color:var(--ok)} .lk-row.stuck .lk-m,.lk-row.stuck .lk-s{color:var(--bad)} .lk-row.stuck .lk-n{font-weight:600}
+.lk-row.todo{color:var(--faint)}
+.lk-why{margin:0 0 4px 23px;font-size:12.5px;color:var(--sub);overflow-wrap:anywhere}
+.lk-foot{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:9px;border-top:1px solid var(--line);font-size:12px;color:var(--sub)}
+.lk-foot span{flex:1;min-width:0;overflow-wrap:anywhere} .lk-foot button,.link-down button{flex:none;padding:3px 10px;font-size:12.5px}
+.link-down{display:flex;align-items:center;gap:8px;max-width:var(--chat-max);margin:0 auto 8px;padding:7px 8px 7px 12px;border:1px solid var(--bad);border-radius:12px;
+  background:var(--bad-weak);font-size:13px;line-height:1.5}
+.link-down svg{flex:none;color:var(--bad)} .link-down>span{flex:1;min-width:0;overflow-wrap:anywhere}
+/* 原因再长也只占两行（完整的在点开的面板里），「正在自动重连」另起一小行，不会被省略掉 */
+.link-down .ld-why{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.link-down .ld-tail{display:block;font-size:12px;color:var(--sub)} .link-down .ld-tail:empty{display:none}
+#side .link-down{margin:0 12px 8px;flex:none}
+.send-state{display:flex;align-items:center;gap:7px;min-width:0;margin-top:4px;font-size:12px;color:var(--sub)}
+.send-state .dot{flex:none;color:var(--accent)} .send-state.late,.send-state.late .dot{color:var(--warn)}
+.send-state span:last-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .usage-wrap{max-width:980px;margin:auto;font-variant-numeric:tabular-nums}
 .usage-models .unit{font-size:12px;margin-top:3px;white-space:normal;overflow-wrap:anywhere}
 .usage-models .unit .from{margin-left:6px;padding:0 6px;border-radius:999px;background:var(--card2);white-space:nowrap}
@@ -478,6 +518,7 @@ dialog h3{margin:0 0 12px;font-size:16px}
   .usage-models td.name{grid-column:1 / 4;grid-row:1;overflow-wrap:anywhere} .usage-models td.cost{grid-column:4;grid-row:1;text-align:right !important}
   .usage-models td[data-l]{grid-row:2;font-size:12.5px;color:var(--sub)} .usage-models td[data-l]::before{content:attr(data-l) " "}
   .dbar button{padding:9px 16px} #toast{max-width:92%;width:max-content}
+  .link-pill{padding:7px 8px} .top .link-pill{max-width:38vw} .lk-foot button,.link-down button{padding:7px 12px}
 }
 .qr{display:block;width:min(300px,100%);background:#fff;border-radius:12px;padding:6px;margin:10px 0} .qr svg{display:block;width:100%;height:auto}
 </style>
@@ -626,6 +667,10 @@ dialog h3{margin:0 0 12px;font-size:16px}
 const TOKEN = "__SB_TOKEN__";
 const $ = id => document.getElementById(id);
 const NAMES = {claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", dsh: "DeepSeek Harness"};
+// 手机壳、电脑远程端会给页面一个 window.sbLink（连接状态的统一入口）；直接在被控电脑上打开、或者壳是旧版时没有，那时一切照旧。
+const sbl = typeof window.sbLink?.health === "function" ? window.sbLink : null;
+let linkNow = null, linkBar = false, linkDownAt = 0, linkPill = null;     // 最近一次的状态、断线提示条亮着没有、从哪一刻起不通
+let linkPollMax = 30000;     // 断线时取事件最多连着等这么久，到点真试一次
 // 用量、额度、技能这几处只管这三家；DeepSeek Harness 只接进了对话台
 const LOCAL_TOOLS = ["claude", "codex", "antigravity"];
 let pending = [];   // 待发送的附件
@@ -682,13 +727,14 @@ const ICON = {
 const picon = p => (ICON[p] || ICON.claude)();
 async function api(path, body, opts = {}){
   const opt = {headers: {"X-SB-Token": TOKEN}, signal: opts.signal};
+  if (sbl && opts.stage) opt.sbStage = opts.stage;     // 这条请求走到哪一段了，由壳来报（发消息时用）
   if (body !== undefined){ opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
   const r = await fetch(path, opt);
   const j = await r.json().catch(e => {
     if (e.name === "AbortError") throw e;
     return {error: "后台没有回应"};
   });
-  if (!r.ok) throw new Error(j.error || ("出错 " + r.status)); return j;
+  if (!r.ok) throw Object.assign(new Error(j.error || ("出错 " + r.status)), {status: r.status}); return j;
 }
 let tt, lastUndo = null;
 function toast(m, undo){
@@ -1060,6 +1106,7 @@ window.sbBack = () => {
   if (open){ if (open.dispatchEvent(new Event("cancel", {cancelable:true}))) open.close(); return true; }
   const menu = document.querySelector(".cmenu,.menu:not([hidden])");
   if (menu){ document.body.click(); menu.matches(".cmenu") ? menu.remove() : menu.hidden = true; return true; }
+  if ($("link-panel")){ closeLinkPanel(); return true; }
   if (document.body.classList.contains("nav")) return false;
   if (!page && !panel.hidden){ setPanel(false); return true; }
   if (page){ showPage(""); return true; }
@@ -1067,6 +1114,217 @@ window.sbBack = () => {
   return true;
 };
 function pageFromHash(){ return ["#usage", "#sync", "#settings"].includes(location.hash) ? location.hash.slice(1) : ""; }
+
+// ---------- 连接状态（有 window.sbLink 才有：手机壳、电脑远程端） ----------
+// 从这一头到电脑要过四段：自己的网络 → 中转服务器 → 电脑连着中转 → 加密连接。
+// 指示说的是：卡在哪一段；通了的话来回一趟多久。状态由壳产出（health 对象），页面只管显示。
+const LINK_STEPS = ["net", "relay", "host", "handshake"], LINK_BACK = "已重新连上";
+const linkPc = () => sbl.kind === "pc";
+// 明确知道没通才算断线。还不知道（null）不算：刚打开页面时不能先闪一下；壳给的东西缺 state、或者是这份页面不认识的新值，也当作还不知道——
+// 不然一个坏掉的状态会把发送永远拦住
+const LINK_DOWN = ["off", "connecting", "pc_offline", "error", "revoked"];
+const linkOff = hl => !!hl && LINK_DOWN.includes(hl.state);
+function linkRead(hl){
+  try { if (hl == null) hl = sbl.health(); if (typeof hl === "string") hl = JSON.parse(hl); } catch { hl = null; }
+  return linkNow = hl && typeof hl === "object" && (hl.state === "online" || LINK_DOWN.includes(hl.state)) ? hl : null;
+}
+function linkMs(ms){   // 86 毫秒 / 2.3 秒 / 12 秒
+  if (ms < 1000) return Math.max(1, Math.round(ms)) + " 毫秒";
+  const s = ms / 1000;
+  return (s >= 10 ? Math.round(s) : Math.round(s * 10) / 10) + " 秒";
+}
+function linkAgo(ms){
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 2 ? "刚刚" : s < 60 ? s + " 秒前" : s < 3600 ? Math.floor(s / 60) + " 分钟前" : Math.floor(s / 3600) + " 小时前";
+}
+// 快慢档和安卓原生界面用同一组数：来回一趟不到 0.8 秒算好，3 秒以内算慢，再久（或者问了 5 秒还没回）算很慢
+function linkLevel(hl){
+  if (!hl) return "none";
+  if (hl.state !== "online") return "down";
+  const ms = hl.host_ms ?? hl.relay_ms;
+  if (hl.waiting_ms > 5000 || ms > 3000) return "worse";
+  return ms >= 800 ? "slow" : "good";
+}
+function linkShort(hl){
+  if (!hl) return "正在连接…";
+  if (hl.state === "revoked") return "绑定已失效";
+  if (hl.state === "off") return "没在连接";
+  if (hl.state !== "online")
+    return {net:"没有网络", relay:"连不上中转", host:(linkPc() ? "那台" : "") + "电脑不在线"}[hl.step] || "正在连接…";
+  const ms = hl.host_ms ?? hl.relay_ms, level = linkLevel(hl);
+  if (level === "worse") return "网络很慢 · " + linkMs(hl.waiting_ms > 5000 ? hl.waiting_ms : ms);
+  if (level === "slow") return "网络慢 · " + linkMs(ms);
+  return ms == null ? "已连接" : linkMs(ms);
+}
+const linkWhy = hl => (hl.why || linkShort(hl)).replace(/[。.…\s]+$/, "");
+function paintPill(){
+  const hl = linkNow, level = linkLevel(hl), text = linkShort(hl);
+  const cls = "link-pill " + level + (!hl || hl.state === "connecting" ? " trying" : "");
+  if (linkPill.className !== cls) linkPill.className = cls;
+  if (linkPill.lastChild.textContent !== text) linkPill.lastChild.textContent = text;
+}
+// 指示放在一直看得见的地方：宽屏在左栏顶上（远程端放进切换条）；窄屏左栏是抽屉，就跟着跑——对话里在顶栏，列表页在左栏顶上，设置这类页面浮在右上角
+function placeLink(){
+  const bar = $("remote-bar"), brand = document.querySelector("#side .brand"), top = $("top");
+  const [home, at] = !phone.matches ? (linkPc() && bar ? [bar, "bar"] : [brand, "brand"])
+    : document.body.classList.contains("nav") ? [brand, "brand"] : !top.hidden ? [top, "top"] : [document.body, "float"];
+  if (linkPill.parentNode !== home || linkPill.dataset.at !== at){
+    closeLinkPanel();
+    linkPill.dataset.at = at;
+    if (at === "top") top.querySelector(".sp").after(linkPill); else home.append(linkPill);
+    bar?.classList.toggle("has-link", at === "bar");
+  }
+  placeLinkBar();
+}
+// 断线提示条：输入框在眼前就压在它上面；眼前是对话列表（手机的列表页）或者没有输入框（还没打开对话），就放在左栏顶上
+function placeLinkBar(){
+  const down = $("link-down");
+  if (!down) return;
+  const side = (phone.matches && document.body.classList.contains("nav")) || $("cwrap").hidden;
+  const after = side ? $("remote-bar") || document.querySelector("#side .brand") : null;
+  if (side){ if (down.previousElementSibling !== after) after.after(down); }
+  else if (down.parentNode !== $("cwrap") || down.previousElementSibling) $("cwrap").prepend(down);
+}
+function linkProbeButton(){
+  const b = h("button", {class:"lk-probe"}, "重新检测");
+  b.onclick = () => {
+    try { sbl.probe(); } catch {}
+    b.disabled = true; b.textContent = "正在检测…";
+    setTimeout(() => { b.disabled = false; b.textContent = "重新检测"; }, 1500);
+  };
+  return b;
+}
+// 断线提示条：压在输入框上面。做法借自 T3 Code：只是「正在连接」的头两秒不亮（闪断、换密钥这种一下就好的不吓人），连上后自己消失
+function paintLinkBar(){
+  const hl = linkNow;
+  if (!linkOff(hl)){
+    linkDownAt = 0;
+    // 面板开着时不弹「已重新连上」：面板里已经看得到变通了，弹出来反而盖住面板
+    if (linkBar){ linkBar = false; $("link-down")?.remove(); if (hl && !$("link-panel")) toast(LINK_BACK); paintLive(); }
+    return;
+  }
+  if (!linkDownAt) linkDownAt = Date.now();
+  if (!linkBar && hl.state === "connecting" && Date.now() - linkDownAt < 2000) return;
+  const retrying = hl.state !== "revoked" && hl.state !== "off";
+  const why = "和" + (linkPc() ? "另一台" : "") + "电脑的连接断了：" + linkWhy(hl) + "。", tail = retrying ? "正在自动重连…" : "";
+  let bar = $("link-down");
+  if (!bar){
+    bar = h("div", {id:"link-down", class:"link-down", role:"status"}, ICON.alert(),
+      h("span", {}, h("span", {class:"ld-why"}), h("span", {class:"ld-tail"})), linkProbeButton());
+    $("cwrap").prepend(bar);
+    placeLinkBar();
+  }
+  const [a, b] = bar.children[1].children;
+  if (a.textContent !== why){ a.textContent = why; bar.title = why + tail; }
+  if (b.textContent !== tail) b.textContent = tail;
+  if (!linkBar){ linkBar = true; paintLive(); }
+}
+// 面板：四段逐段标 通过 / 卡在这 / 还没到。开着的时候每秒重画这几行（「几秒前」要走），按钮不重建
+function paintLinkPanel(){
+  const panel = $("link-panel");
+  if (!panel) return;
+  const hl = linkNow, pc = linkPc(), off = linkOff(hl), level = linkLevel(hl), peer = pc ? "另一台电脑" : "电脑";
+  const names = {net: pc ? "这台电脑的网络" : "手机网络", relay:"中转服务器", host:peer, handshake:"加密连接"};
+  // 绑定失效、没在连接时 step 停在原来的值（可能是「通了」）：算在最后一段上
+  const found = hl ? LINK_STEPS.indexOf(hl.step) : -1, at = !hl ? -1 : !off ? LINK_STEPS.length : found < 0 ? LINK_STEPS.length - 1 : found;
+  const rows = [];
+  LINK_STEPS.forEach((step, n) => {
+    const kind = n < at ? "ok" : n === at ? "stuck" : "todo";
+    let value = "";
+    if (hl && step === "relay" && kind === "ok" && hl.relay_ms != null) value = "往返 " + linkMs(hl.relay_ms);
+    if (hl && step === "host"){
+      if (kind === "ok" && hl.host_ms != null) value = "往返 " + linkMs(hl.host_ms);
+      else if (kind !== "todo" && hl.host_seen != null) value = linkAgo(hl.host_seen * 1000) + "在线";
+    }
+    if (hl && step === "handshake" && kind === "stuck" && hl.state === "connecting" && hl.since) value = "已等 " + dur((Date.now() - hl.since) / 1000);
+    rows.push(h("div", {class:"lk-row " + kind, "data-step":step}, h("span", {class:"lk-m"}, {ok:"✓", stuck:"✕", todo:"○"}[kind]),
+      h("span", {class:"lk-n"}, names[step]), h("span", {class:"lk-s"}, {ok:"通过", stuck:"卡在这", todo:"还没到"}[kind]),
+      value ? h("span", {class:"lk-v"}, value) : null));
+    if (kind === "stuck" && hl.why) rows.push(h("div", {class:"lk-why"}, hl.why));
+  });
+  if (hl && !off && hl.why) rows.push(h("div", {class:"lk-why"}, hl.why));     // 通了但慢
+  panel.children[0].textContent = !hl ? "正在检测连接…" : hl.state === "revoked" ? "绑定已失效" : off ? "现在连不上" + peer
+    : level === "good" ? "连接正常" : level === "slow" ? "连上了，但网络慢" : "连上了，但网络很慢";
+  panel.children[1].replaceChildren(...rows);
+  panel.children[2].firstChild.textContent = hl?.ok_at > 0 ? "最近一次收到" + peer + "的消息：" + linkAgo(Date.now() - hl.ok_at) : "";
+}
+function closeLinkPanel(){
+  const panel = $("link-panel");
+  if (!panel) return;
+  panel.remove(); linkPill.setAttribute("aria-expanded", "false");
+}
+function toggleLinkPanel(){
+  if ($("link-panel")) return closeLinkPanel();
+  const panel = h("div", {id:"link-panel", role:"dialog", "aria-label":"连接状态"}, h("h4", {}), h("div", {class:"lk-rows"}),
+    h("div", {class:"lk-foot"}, h("span", {}), linkProbeButton()));
+  document.body.append(panel);
+  linkPill.setAttribute("aria-expanded", "true");
+  if ($("toast").textContent === LINK_BACK) $("toast").style.display = "none";     // 刚弹的「已重新连上」还没消：收掉，别压在面板上
+  linkRead(); paintLinkPanel();
+  // 贴着指示的下沿放，左右、上下都不出屏
+  const r = linkPill.getBoundingClientRect();
+  panel.style.left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8)) + "px";
+  panel.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - panel.offsetHeight - 8)) + "px";
+}
+const linkWaiters = new Set();
+function linkWait(ms){     // 等到连上为止，最多等这么久
+  return new Promise(res => {
+    const done = () => { clearTimeout(timer); linkWaiters.delete(done); res(); };
+    const timer = setTimeout(done, ms);
+    linkWaiters.add(done);
+  });
+}
+// 状态可能一两秒来一次：只动这几个小东西，不碰对话列表和消息
+function linkUpdate(hl){
+  linkRead(hl);
+  paintPill(); paintLinkBar(); paintLinkPanel();
+  if (!linkOff(linkNow)) for (const done of [...linkWaiters]) done();
+}
+// 这条消息走到哪了，按对话记：切走再切回来还看得到
+const sendStages = new Map();
+function sendStageStart(id, tool){
+  const st = {stage:"start", t0:Date.now(), at:Date.now(), tool};
+  sendStages.set(id, st); paintSendState();
+  return stage => {     // 壳来报：中转收下了（relay）、电脑收到了（host）。对方是旧版就没有后一步，请求回来时一并清掉
+    const order = ["start", "relay", "host"];
+    if (sendStages.get(id) !== st || order.indexOf(stage) <= order.indexOf(st.stage)) return;
+    st.stage = stage; st.at = Date.now(); paintSendState();
+  };
+}
+function sendStageEnd(id){     // 收起，并说出收起时走到了哪一步（失败时要靠它决定怎么说）
+  const st = sendStages.get(id);
+  if (sendStages.delete(id)) paintSendState();
+  return st?.stage || "";
+}
+function paintSendState(){
+  const st = sendStages.get(cur?.id), old = $("send-state");
+  if (!st) return old?.remove();
+  // 一步停了 3 秒以上：说已经等了多久、卡在哪
+  const waited = Math.round((Date.now() - st.t0) / 1000) + " 秒", late = Date.now() - st.at > 3000, pc = linkPc() ? "那台" : "";
+  const text = st.stage === "host" ? pc + "电脑已收到，正在交给" + st.tool + "…" + (late ? "（" + waited + "）" : "")
+    : st.stage === "relay" ? "已送到中转，等" + pc + "电脑接收…" + (late ? "（" + waited + "，" + pc + "电脑那边网络可能慢）" : "")
+    : "发送中…" + (late ? "（" + waited + "，还没送到中转，网络可能慢）" : "");
+  const box = old || h("div", {id:"send-state", class:"send-state", role:"status"}, h("span", {class:"dot"}), h("span", {}));
+  if (!old) document.querySelector("#composer .bar").before(box);
+  box.classList.toggle("late", late);
+  if (box.lastChild.textContent !== text) box.title = box.lastChild.textContent = text;
+}
+function linkStart(){
+  linkPill = h("button", {id:"link-pill", class:"link-pill none trying", title:"连接状态，点开看每一段通没通", "aria-haspopup":"dialog", "aria-expanded":"false", onclick:toggleLinkPanel},
+    h("i", {class:"lk-dot"}), h("span", {class:"lk-t"}));
+  sbl.onhealth = hl => linkUpdate(hl);
+  linkUpdate();
+  placeLink();
+  // 左栏抽屉开合、顶栏出没、窗口变窄变宽时，指示跟着换地方
+  new MutationObserver(placeLink).observe(document.body, {attributes:true, attributeFilter:["class"]});
+  for (const id of ["top", "cwrap"]) new MutationObserver(placeLink).observe($(id), {attributes:true, attributeFilter:["hidden"]});
+  phone.addEventListener("change", placeLink);
+  addEventListener("resize", closeLinkPanel);
+  document.addEventListener("click", e => { if ($("link-panel") && !e.target.closest?.("#link-panel, #link-pill")) closeLinkPanel(); }, true);
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && $("link-panel")){ e.stopPropagation(); e.preventDefault(); closeLinkPanel(); } }, true);
+  // 每秒走一次字：已等几秒、几秒前在线。壳漏报一次状态也能在这里补上
+  setInterval(() => { if (!document.hidden){ linkUpdate(); paintSendState(); } }, 1000);
+}
 
 const usageCard = (title, ...rows) => h("section", {class:"usage-card"}, h("h3", {}, title), ...rows);
 const count = n => n.toLocaleString("zh-CN");
@@ -1338,7 +1596,7 @@ function markSeen(){
 }
 
 // ---------- 设置与本机操作 ----------
-const deskPost = (action, body = {}, signal) => api("/api/desk/" + action, body, {signal});
+const deskPost = (action, body = {}, signal, stage) => api("/api/desk/" + action, body, {signal, stage});
 const prefLine = (...kids) => h("div", {class:"pref-line"}, ...kids);
 const hint = text => h("div", {class:"small muted"}, text);
 const field = (text, control) => h("label", {class:"field"}, text, control);
@@ -1512,6 +1770,14 @@ function connectPrefs(tool, prefs, card){
 // 本机的同桥照常运行；绑定沿用手机那套（另一台的「设置 → 手机」里生成绑定码）。
 const REMOTE_STATE = {online:"已连上", connecting:"正在连接…", pc_offline:"那台电脑上的同桥没在运行，或者没打开手机端",
   error:"连不上中转服务器，正在重试…", revoked:"绑定已经失效，要重新绑定", off:"没在连接"};
+// 后台给了分段的连接状态（health）就用它：不通时说卡在哪，通了说来回一趟多久；旧后台没有这个字段，照旧
+function remoteStateText(info){
+  const hl = info.health;
+  if (!hl) return REMOTE_STATE[info.state] || "";
+  if (hl.state !== "online") return hl.why || REMOTE_STATE[info.state] || "";
+  const ms = hl.host_ms ?? hl.relay_ms;
+  return ms == null ? "已连上" : "已连上 · 往返 " + linkMs(ms);
+}
 async function remoteLeave(){
   try { await fetch("/api/remote/leave", {method:"POST"}); } finally { location.replace("/"); }
 }
@@ -1526,29 +1792,38 @@ async function remoteToggle(){
   if (info.paired && info.state === "online") return remoteEnter();
   if (page !== "settings") showPage("settings");
   await loadSettings("remote");
-  toast(info.paired ? REMOTE_STATE[info.state] || "还没连上另一台电脑" : "还没有绑定另一台电脑");
+  toast(info.paired ? remoteStateText(info) || "还没连上另一台电脑" : "还没有绑定另一台电脑");
 }
+// 没连上时 8 秒看一次；连上以后也 15 秒看一次：对方后来掉线了，按钮不能还亮着等人点了才被拒。窗口藏着时不问
 let remoteTimer;
-async function paintRemoteBar(){
-  clearTimeout(remoteTimer);
+const remoteGap = {down:8000, up:15000};
+async function paintRemoteBar(tick){
+  clearTimeout(remoteTimer); remoteTimer = 0;
+  const again = ms => { remoteTimer = setTimeout(() => paintRemoteBar(true), ms); };
+  if (tick === true && document.hidden) return again(remoteGap.down);     // 定时器照留；回到眼前时下面的监听马上补一次
   let bar = null;
   if (window.sbRemote){
     bar = h("div", {id:"remote-bar", class:"remote-bar on"}, h("span", {}, "正在远程控制「" + (window.sbRemote.label || "另一台电脑") + "」"),
       h("button", {id:"remote-leave", onclick:remoteLeave}, "回到本机"));
   } else if (!window.sbMobile){
     let info = null;
-    try { info = await api("/api/remote"); } catch {}
+    try { info = await api("/api/remote"); }
+    catch { if (tick === true) return again(remoteGap.down); }     // 定时看的这一次没问到：切换条留着，过会儿再问
     if (info?.paired){
-      const label = info.label || "另一台电脑", ok = info.state === "online";
+      const label = info.label || "另一台电脑", ok = info.state === "online", text = "切到「" + label + "」";
+      const title = ok ? "窗口换成看「" + label + "」上的同桥；本机的照常运行" : remoteStateText(info), old = $("remote-enter");
+      if (info.state !== "revoked") again(ok ? remoteGap.up : remoteGap.down);
+      // 还是那个按钮：原地改能不能按和原因，不重建（重建会丢焦点、鼠标停着的提示会闪）
+      if (old && old.textContent === text){ old.disabled = !ok; old.title = title; return; }
       bar = h("div", {id:"remote-bar", class:"remote-bar"}, h("span", {class:"muted"}, "本机"),
-        h("button", {id:"remote-enter", disabled:!ok, title: ok ? "窗口换成看「" + label + "」上的同桥；本机的照常运行" : REMOTE_STATE[info.state] || "",
-          onclick:remoteEnter}, "切到「" + label + "」"));
-      if (!ok && info.state !== "revoked") remoteTimer = setTimeout(paintRemoteBar, 8000);     // 还没连上：过一会儿再看
+        h("button", {id:"remote-enter", disabled:!ok, title, onclick:remoteEnter}, text));
     }
   }
   $("remote-bar")?.remove();
   if (bar) document.querySelector("#side .brand").after(bar);
+  if (linkPill) placeLink();     // 切换条是重建的：连接指示放回去
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && remoteTimer && !window.sbRemote) paintRemoteBar(); });
 async function renderRemote(box){
   if (window.sbMobile) return box.append(hint("用一台电脑操作另一台电脑，要在电脑上的同桥里设置。"));
   if (window.sbRemote){
@@ -1585,7 +1860,7 @@ async function renderRemote(box){
     again();
   };
   box.append(usageCard("已绑定：" + label,
-    h("p", {id:"remote-state", class:"small " + (ok ? "" : "muted")}, REMOTE_STATE[info.state] || info.state),
+    h("p", {id:"remote-state", class:"small " + (ok ? "" : "muted")}, remoteStateText(info) || info.state),
     h("p", {}, h("button", {class:"primary", id:"remote-go", disabled:!ok, onclick:remoteEnter}, "切到「" + label + "」"), " ", drop),
     hint("切过去以后左上角有「回到本机」。那台电脑上不让远程做的事（退出同桥、弹选文件夹的窗口）和手机上一样做不了。")));
 }
@@ -3343,12 +3618,16 @@ function liveWait(start){
   const waiting = [...items.values()].some(i => i.kind === "command" && i.status === "running" && i.created >= start - 1);
   return waiting ? "在等命令跑完，" + dur(idle) + "没有新输出" : "已经 " + dur(idle) + "没有新动静";
 }
+// 连接断着的时候先说这个：电脑那边没停，别让人以为任务断了（没有 sbLink 时 linkBar 永远是假）
+function liveNote(start){
+  return linkBar && running ? "连接断了，" + (linkPc() ? "那台电脑" : "电脑那边") + "还在继续，连上后会补上" : liveWait(start);
+}
 function paintLive(){
   const l = $("live"), t = $("live-t"), w = $("live-w");
   if (!l || !t) return;
   const start = Number(l.dataset.start);
   t.textContent = liveText(start);
-  if (w){ const s = liveWait(start); w.textContent = s ? " · " + s : ""; }
+  if (w){ const s = liveNote(start); w.textContent = s ? " · " + s : ""; }
 }
 // 工具自己列的任务清单（Codex 的计划、Antigravity 的 plan、Claude 的 TodoWrite）：一张卡片，原地更新
 function taskCard(i){
@@ -3364,7 +3643,7 @@ function taskCard(i){
 function liveRow(user){
   const start = user ? user.created : Date.now() / 1000;
   return h("div", {class: "live", id: "live", "data-start": String(start)}, h("span", {class: "dot"}),
-    h("span", {id: "live-t"}, liveText(start)), h("span", {id: "live-w", class: "wait"}, (s => s ? " · " + s : "")(liveWait(start))));
+    h("span", {id: "live-t"}, liveText(start)), h("span", {id: "live-w", class: "wait"}, (s => s ? " · " + s : "")(liveNote(start))));
 }
 setInterval(paintLive, 1000);
 
@@ -3830,6 +4109,7 @@ function updateStop(){
 }
 function updateRunning(){
   updateStop();
+  if (sbl) paintSendState();
   $("send").disabled = sending.has(cur?.id);
   const p = P[sel.provider];
   if (running){
@@ -3869,7 +4149,14 @@ async function poll(gen){
       r = await api(`/api/desk/events?thread=${encodeURIComponent(cur.id)}&after=${seq}`, undefined, {signal: controller.signal});
     } catch (e){
       if (e.name === "AbortError" || gen !== pollGen) return;
-      await new Promise(res => setTimeout(res, 2000));
+      // 经中转过来的：断线期间不发注定失败的请求，每 2 秒看一眼，一连上马上接着取（提示由连接指示和提示条管）。
+      // 但状态不一定可信：窗口藏起来时壳不再更新它，停在藏之前的「断线」上——那时照旧每 2 秒重试，不然「做完了」的通知就不弹了；
+      // 看得见时也最多连着等 linkPollMax，到点真发一次试试，免得哪个壳给的状态坏了就永远不取事件
+      if (sbl && linkOff(linkRead())){
+        const until = Date.now() + linkPollMax;
+        do await linkWait(2000); while (gen === pollGen && !document.hidden && Date.now() < until && linkOff(linkRead()));
+      }
+      else await new Promise(res => setTimeout(res, 2000));
       continue;
     } finally {
       if (pollController === controller) pollController = null;
@@ -4369,6 +4656,12 @@ async function send(opposite, background = false){
   const models = newDraft() ? multi.slice() : [];
   const project = {cwd:cur.cwd, group_id:cur.group_id || undefined};
   if (models.length > 1 && files.length) return toast("多个模型一起发送时只能发文字，请先移除附件");
+  // 明知道连不上就不发出去干等超时：当场说原因，写好的内容原样留着
+  if (sbl && linkOff(linkRead())) return toast("现在发不出去：" + linkWhy(linkNow));
+  // 有连接状态时，发送请求带上「走到哪了」的回报，输入框下面那一行跟着变
+  const tool = models.length > 1 ? "几个模型" : " " + (NAMES[choice.provider] || "工具");
+  const post = !sbl ? deskPost : (action, body) => deskPost(action, body, undefined, sendStageStart(id, tool)).finally(() => { reached = sendStageEnd(id); });
+  let sent = false, reached = "";
   sending.add(id);
   revealCur = true;
   hideSuggestion();
@@ -4379,18 +4672,19 @@ async function send(opposite, background = false){
     let r;
     if (models.length > 1){
       const body = {thread:id,text,models,mode:choice.mode,effort:choice.effort};
-      r = await deskPost("send_multi",body);
+      r = await post("send_multi",body);
       if (r.needs_confirmation){
         if (cur?.id !== id || !await confirmAction("一起发送？",
           h("div",{}, "几个模型会在同一个目录里同时改文件，可能互相覆盖。",hint(r.cwd)), "确认发送")) return;
         if (cur?.id !== id || composeText() !== text) return;
-        r = await deskPost("send_multi",{...body,confirm:true});
+        r = await post("send_multi",{...body,confirm:true});
       }
     } else {
-      r = await deskPost("send",{thread:id,text,...choice,effort_reset:effortReset || undefined,
+      r = await post("send",{thread:id,text,...choice,effort_reset:effortReset || undefined,
         follow,composer,attachments:files.map(fileInfo)});
       if (!r.command && cur?.id === id && choice.provider === sel.provider && choice.model === sel.model) effortReset = false;
     }
+    sent = true;
     // 等后台回复时可能已经切到另一条对话，或开始写下一条。
     if (drafts.get(id) === d && composeText(d.text, d.quotes, d.reviews) === text &&
         d.files.length === files.length && files.every((f,n) => f === d.files[n])){
@@ -4434,7 +4728,20 @@ async function send(opposite, background = false){
       else if (!done) running = {provider:choice.provider};
     }
     updateRunning();
-  } catch (e){ toast(e.message); }
+  } catch (e){
+    // 没成时草稿和附件都没动（上面只在成功后才清）。
+    // 回应没传回来（请求断在半路，或者中间转交的那一头说没拿到回应：502 / 504），而消息已经过了中转甚至电脑已经收下：
+    // 它很可能已经在处理了，不能说「没发出去」——照着重发就成了两条。对方明确回了「不行」的，照旧说原因
+    if (sbl && !sent){
+      const lost = !e.status || e.status === 502 || e.status === 504, peer = linkPc() ? "那台电脑" : "电脑", look = "先看看对话里有没有它，再决定要不要重发";
+      toast(lost && reached === "host" ? peer + "已经收到这条消息，但回应没传回来。" + look
+        : lost && reached === "relay" ? "消息已送到中转，但不确定" + peer + "收到没有。" + look
+        // 原因：连接断着就说断在哪，否则是后台或壳回的那句（浏览器自己报的英文换成大白话）
+        : "没发出去：" + (linkOff(linkRead()) ? linkWhy(linkNow)
+          : /[\u4e00-\u9fff]/.test(e.message) ? e.message.replace(/[。.\s]+$/, "") : "网络出了问题") + "。内容还在输入框里");
+    }
+    else toast(e.message);
+  }
   finally { sending.delete(id); $("send").disabled = sending.has(cur?.id); }
 }
 function grow(){ const t = $("text"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, innerHeight * 0.4) + "px"; }
@@ -4691,6 +4998,7 @@ setInterval(() => { if (threads.length) renderList(); }, 60000);   // 「几分�
 // 安卓版同桥打开时先挡着一个等待画面：页面有了这个标记，就会在画出对话列表后叫 SBNative.ready() 让它收起
 window.SB_SAYS_READY = true;
 paintRemoteBar();
+if (sbl) linkStart();
 const pageReady = () => { try { window.SBNative?.ready?.(); } catch {} };
 (async () => {
   // 这几样互不依赖，一起要：原来一个接一个，手机上每个都要经中转来回一趟（2026-12-22 模拟手机网速量过）
