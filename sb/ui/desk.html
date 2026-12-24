@@ -11,7 +11,7 @@
   --bg:#0b0b0d; --side:#101013; --card:#17171a; --card2:#1e1e22; --hover:#1b1b1f; --sel:#232328; --line:#27272c;
   --text:#e8e8ec; --sub:#a0a0a8; --faint:#6f6f78; --me:#232327;
   --accent:#3b82f6; --accent-weak:#172a4a; --ok:#22c55e; --warn:#f59e0b; --warn-weak:#3a2a0c; --bad:#ef4444; --bad-weak:#3a1414;
-  --claude:#d97757; --codex:#10a37f; --agy:#5b8def;
+  --claude:#d97757; --codex:#10a37f; --agy:#5b8def; --dsh:#4d6bfe;
   --mono:Consolas,"Cascadia Mono",monospace;
 }
 :root[data-theme="light"]{ color-scheme: light;
@@ -59,8 +59,9 @@ input[type=text]:focus{border-color:var(--accent)}
 .th.drop-target{box-shadow:inset 0 2px var(--accent)}
 .wake-label{color:var(--accent);font-size:12px;margin-top:3px}
 .cmenu{max-height:calc(100vh - 16px);overflow:auto}
-.subagent{border:1px solid var(--line);border-radius:10px;padding:9px 13px;margin:10px 0}
-.subagent>summary{cursor:pointer;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+.subagent{border:1px solid var(--line);border-radius:10px;padding:6px 12px;margin:6px 0}
+.subagent>summary{cursor:pointer;font-size:13px;overflow-wrap:anywhere;line-height:1.5}
+.subagent>summary .sa-t{color:var(--text)} .subagent>summary .sa-m{color:var(--sub);margin-left:8px;font-size:12px}
 #text::placeholder{color:var(--faint)}
 .sec-h{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--faint);padding:10px 10px 4px}
 .hov{display:none;align-items:center} .th:hover .hov{display:flex} .th:hover .l1 .stat{display:none}
@@ -94,7 +95,9 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 #b-details[aria-expanded="true"]{background:var(--sel);color:var(--text)}
 @media (max-width:1050px){#t-native{display:none}}
 #conversation{position:relative;flex:1;min-height:0}
-#msgs{height:100%;overflow:auto}
+#msgs{height:100%;overflow:auto;overscroll-behavior:contain}
+.col.switching{opacity:.35;transition:opacity .12s}
+.earlier{display:block;width:100%;margin:0 0 14px;padding:10px;border:1px dashed var(--line);border-radius:10px;background:none;color:var(--sub);font-size:13px;cursor:pointer}
 /* 给卡片留出右侧空间。输入框两边各有 24px 内边距，屏幕再宽时逐渐回到居中。 */
 /* 宽度跨过断点时，同一次布局就要留好位置，不能等 resize 回调再移动输入框里的按钮。 */
 @media (min-width:1200px){
@@ -141,6 +144,13 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .note{text-align:center;color:var(--faint);font-size:12px;margin:10px 0}
 .err{background:var(--bad-weak);color:var(--bad);border-radius:12px;padding:10px 14px;margin:10px 0;white-space:pre-wrap;font-size:13px}
 .ask{border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0}
+.ask .q{margin:12px 0 4px} .ask .q-h{font-weight:600;margin-bottom:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ask .q-opts{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
+.ask .q-opt{display:flex;flex-direction:column;gap:2px;text-align:left;padding:8px 12px;width:100%}
+.ask .q-opt[aria-pressed=true]{border-color:var(--accent);background:var(--accent-weak)}
+.ask .q input{width:100%;font:inherit;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
+.ask .plan-body{max-height:min(52vh,460px);overflow:auto;overflow-wrap:anywhere;line-height:1.7;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:8px 0}
+.ask textarea{display:block;width:100%;min-height:56px;max-height:30vh;resize:vertical;font:inherit;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
 .ask .lab{font-size:11px;letter-spacing:1.2px;color:var(--faint);font-weight:600}
 .ask .ttl{font-weight:600;margin:4px 0 2px;display:flex;gap:8px;align-items:center}
 .ask .d{font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;margin:8px 0}
@@ -163,6 +173,20 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .md a{color:var(--accent);text-decoration:none} .md a:hover{text-decoration:underline}
 .md .lnk{color:var(--accent)}
 .md a.lnk{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.live .wait{color:var(--warn)}
+.tasks{border:1px solid var(--line);border-radius:12px;margin:10px 0;padding:8px 14px;background:var(--card);font-size:13.5px}
+.tasks>summary{cursor:pointer;color:var(--sub);display:flex;gap:8px;align-items:baseline;list-style:none}
+.tasks>summary::-webkit-details-marker{display:none}
+.tasks>summary b{color:var(--text);font-weight:600}
+.tasks .cur{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tasks ol{list-style:none;margin:8px 0 2px;padding:0}
+.tasks li{display:flex;gap:8px;padding:3px 0;line-height:1.5}
+.tasks li .mk{flex:none;width:1.2em;text-align:center;color:var(--faint)}
+.tasks li.completed{color:var(--sub)} .tasks li.completed .mk{color:var(--ok)}
+.tasks li.running{font-weight:600} .tasks li.running .mk{color:var(--accent)}
+.tasks .why{color:var(--sub);margin:4px 0 2px}
+.md img.limg{display:block;max-width:100%;max-height:60vh;margin:8px 0;border-radius:8px;border:1px solid var(--line);cursor:pointer}
+.phone .md a.lnk.file::before{content:"⬇ ";text-decoration:none;display:inline-block}
 #d-link{width:min(520px,calc(100% - 40px));padding:18px 20px}
 #d-link .lk-head{display:flex;gap:12px;align-items:flex-start}
 #d-link .lk-ico{flex:none;width:38px;height:38px;border-radius:10px;background:var(--accent-weak);color:var(--accent);display:grid;place-items:center}
@@ -231,6 +255,10 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 #side-list button .pn,.child-link{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .child-toggle,.child-link{display:block;font-size:12px;color:var(--sub);text-align:left;max-width:100%;padding:4px 6px}
 .child-link{margin-left:8px;border-left:2px solid var(--line);max-width:calc(100% - 8px)}
+.child-link{display:flex;gap:6px;align-items:center;width:calc(100% - 8px)} .child-link .cl-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.child-toggle .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);margin-right:6px;vertical-align:1px}
+.child-toggle.wait .dot{background:var(--warn,#d97706)}
+.child-link .cl-s,.child-link .cl-i{flex:none} .child-link.live .cl-s{color:var(--accent)} .child-link .cl-i svg{width:13px;height:13px;vertical-align:-2px}
 .task-card{display:flex;align-items:center;gap:8px;max-width:100%;text-align:left;margin:12px 0;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);overflow-wrap:anywhere}
 .task-card:hover,.task-card.pending{border-color:var(--accent);background:var(--accent-weak)}
 .task-card .state{white-space:nowrap;color:var(--sub)}
@@ -250,6 +278,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 #m-slash b{font:600 14px var(--mono);min-width:9ch}
 #usageview{flex:1;overflow:auto;padding:clamp(16px,4vw,56px)}
 .usage-wrap{max-width:980px;margin:auto;font-variant-numeric:tabular-nums}
+.usage-models .unit{font-size:12px;margin-top:3px;white-space:normal;overflow-wrap:anywhere}
+.usage-models .unit .from{margin-left:6px;padding:0 6px;border-radius:999px;background:var(--card2);white-space:nowrap}
 .usage-head,.usage-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .usage-head h2{margin:0 auto 0 0}
 .connect-card .cc-head{display:flex;align-items:center;gap:10px} .connect-card h3{margin:0;flex:1}
@@ -303,7 +333,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 :root[data-theme="light"] #diff-body .added{background:#d5f7de}
 :root[data-theme="light"] #diff-body .deleted{background:#ffe0e3}
 .files .fr{display:flex;gap:8px;align-items:center;padding:4px 14px;border-top:1px solid var(--line);font-family:var(--mono);font-size:12.5px}
-.files .fr .dir{color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.files .fr .dir{color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 0;min-width:0}
+.files .fr>span:not([class]){flex:0 1 auto;max-width:74%;overflow-wrap:anywhere}
 .acts{display:flex;gap:2px;margin:0 0 0 -7px}
 .acts button{padding:3px 6px}
 
@@ -358,11 +389,24 @@ dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);co
 dialog::backdrop{background:#000a}
 dialog h3{margin:0 0 12px;font-size:16px}
 .pick{display:flex;gap:6px} .pick input{flex:1;min-width:0}
+.proj-dlg{width:min(560px,calc(100% - 20px))} .proj-dlg #pj-q{width:100%;margin-top:4px}
+.pj-list{margin:8px 0;max-height:min(46vh,380px);overflow:auto;border:1px solid var(--line);border-radius:10px}
+.pj-row{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:left;border:none;border-radius:0;
+  border-bottom:1px solid var(--line);background:none;padding:9px 12px;cursor:pointer;min-width:0}
+.pj-row:last-child{border-bottom:none} .pj-row:hover,.pj-row:focus-visible{background:var(--hover,rgba(127,127,127,.12))}
+.pj-row b{font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pj-row small{color:var(--faint);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+.pj-row .now{color:var(--accent);font-size:12px;font-weight:500;margin-left:6px}
+.pj-empty{padding:12px;color:var(--sub)}
+.pj-acts{display:flex;gap:6px;flex-wrap:wrap} .pj-make,.pj-path{margin-top:10px} .pj-make .pick{margin-top:6px}
+.pj-where{align-items:center} .pj-where input{flex:1}
+.proj-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-weight:500}
+.crumb .proj.can{cursor:pointer} .crumb .proj.can:hover{color:var(--text);text-decoration:underline dotted}
 .dbar{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 .ns{display:flex;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
 .ns .p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .badge{display:inline-block;font-size:11px;padding:0 7px;border-radius:6px;color:#fff;line-height:18px}
-.b-claude{background:var(--claude)} .b-codex{background:var(--codex)} .b-antigravity{background:var(--agy)}
+.b-claude{background:var(--claude)} .b-codex{background:var(--codex)} .b-antigravity{background:var(--agy)} .b-dsh{background:var(--dsh)}
 .recent a{color:var(--accent);text-decoration:none} .recent div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 提示放在顶栏下方，只有「撤销」接收点击。 */
 #toast{position:fixed;left:50%;top:64px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:10px;
@@ -406,9 +450,37 @@ dialog h3{margin:0 0 12px;font-size:16px}
   #settings-nav h2,#t-native{display:none}
   .top{padding:0 6px;gap:3px}
 }
+/* ---------- 手机竖屏：对话列表整屏滑出，右栏也占整屏 ---------- */
+#b-menu{display:none}
+@media(max-width:700px){
+  #b-menu{display:inline-flex;position:fixed;left:4px;top:7px;z-index:8;padding:9px}
+  #side{position:fixed;inset:0;width:auto;z-index:12;border:none;transform:translateX(-101%);visibility:hidden;transition:transform .18s,visibility .18s}
+  body.nav #side{transform:none;visibility:visible}
+  .top{padding:0 6px 0 46px} .crumb .proj,.crumb .slash,#script-anchor{display:none}
+  .col{padding:12px 14px 24px} .cwrap{padding-inline:8px !important}
+  .row.me .bub{max-width:90%}
+  #text,input,select,textarea{font-size:16px !important}
+  .kbd{display:none} .th{padding:11px 12px} .foot button.ghost{padding:10px 8px} #panel header button,#settings-nav button{padding:9px 9px}
+  .composer .bar{flex-wrap:wrap} .composer .menu{left:0 !important;right:0 !important;max-width:none}
+  #b-model{max-width:44vw;overflow:hidden;white-space:nowrap}
+  #panel{inset:0;width:auto !important;min-width:0;max-width:none;border:none;box-shadow:none} #grip{display:none}
+  #settingsview,#usageview{padding:54px 12px 12px !important} #syncview{margin-top:50px}
+  #settings-nav{flex-wrap:nowrap;overflow-x:auto} #settings-nav button{flex:none}
+  #settings-content{padding:0 0 30px}
+  dialog{width:calc(100% - 20px);max-width:none;padding:16px;max-height:92vh;overflow:auto}
+  /* 用量的模型表：窄屏上一个模型一块（名字和单价、花费在上，次数、token、命中率一行），不用横着拖才看得到花费 */
+  table.usage-models{min-width:0 !important;width:100%} .usage-models thead{display:none}
+  .usage-models tr{display:grid;grid-template-columns:auto auto 1fr auto;gap:3px 14px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .usage-models td{display:block;border:none !important;padding:0 !important;text-align:left !important;min-width:0 !important}
+  .usage-models td.name{grid-column:1 / 4;grid-row:1;overflow-wrap:anywhere} .usage-models td.cost{grid-column:4;grid-row:1;text-align:right !important}
+  .usage-models td[data-l]{grid-row:2;font-size:12.5px;color:var(--sub)} .usage-models td[data-l]::before{content:attr(data-l) " "}
+  .dbar button{padding:9px 16px} #toast{max-width:92%;width:max-content}
+}
+.qr{display:block;width:min(300px,100%);background:#fff;border-radius:12px;padding:6px;margin:10px 0} .qr svg{display:block;width:100%;height:auto}
 </style>
 </head>
 <body>
+<button class="ghost" id="b-menu" aria-label="对话列表"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
 <aside id="side">
   <div class="brand"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>同桥</div>
   <div class="search">
@@ -417,7 +489,7 @@ dialog h3{margin:0 0 12px;font-size:16px}
     <button class="ghost" id="imp" title="导入三家已有的对话"><svg class="i" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6m-3-3h6"/></svg></button>
     <button class="ghost" id="new" title="新对话"><svg class="i" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>
   </div>
-  <div id="list"></div>
+  <div id="list"><p class="small muted loading-list" style="padding:12px 16px">正在载入对话…</p></div>
   <div class="foot" id="foot">
     <button class="ghost" id="b-settings"><svg class="i" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>设置</button>
     <button class="ghost" id="b-arch" title="已归档的对话"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4.5" rx="1.2"/><path d="M5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5M10 12.5h4"/></svg>归档</button>
@@ -518,13 +590,18 @@ dialog h3{margin:0 0 12px;font-size:16px}
   <div class="dbar"><button id="rewind-cancel">取消</button></div>
 </dialog>
 <dialog id="d-link" aria-labelledby="link-title"><div id="link-body"></div><div class="dbar" id="link-bar"></div></dialog>
-<dialog id="d-new"><h3>新对话</h3>
-  <div class="small muted">项目目录（工具在这个目录里干活）</div>
-  <div class="pick" style="margin-top:4px"><input type="text" id="n-cwd" placeholder="C:\Users\...\项目"><button id="n-pick">选择文件夹</button></div>
-  <div id="n-recent" class="small recent" style="margin-top:8px;max-height:170px;overflow:auto"></div>
-  <div class="small muted" style="margin-top:12px">标题（可留空，默认用第一句话）</div>
-  <input type="text" id="n-title" style="width:100%;margin-top:4px">
-  <div class="dbar"><button id="n-no">取消</button><button class="primary" id="n-yes">开始</button></div>
+<dialog id="d-proj" class="proj-dlg"><h3 id="pj-title">在哪个项目里做？</h3>
+  <input type="text" id="pj-q" placeholder="找项目：名字或路径" autocomplete="off">
+  <div id="pj-list" class="pj-list"></div>
+  <div class="pj-acts"><button id="pj-pick">选择文件夹…</button><button id="pj-new">新建项目…</button>
+    <button id="pj-scratch" title="不放进任何项目：同桥建一个临时文件夹给这个对话用">不放进项目</button></div>
+  <div id="pj-make" class="pj-make" hidden>
+    <div class="pick"><input type="text" id="pj-name" maxlength="80" placeholder="新项目的名字，比如：新网站"><button class="primary" id="pj-make-go">新建</button></div>
+    <div class="pick pj-where"><span class="small muted">放在</span><input type="text" id="pj-parent" placeholder="C:\Users\...\放项目的文件夹"><button id="pj-parent-pick">选…</button></div>
+    <div class="small muted">建好就是一个空的 Git 仓库（每轮的快照和「从这里重来」要用）。</div>
+  </div>
+  <div class="pick pj-path"><input type="text" id="pj-path" placeholder="或者直接填文件夹的完整路径"><button id="pj-path-go">用这个</button></div>
+  <div class="dbar"><button id="pj-no">取消</button></div>
 </dialog>
 
 <dialog id="d-imp"><h3>导入已有对话</h3>
@@ -545,7 +622,9 @@ dialog h3{margin:0 0 12px;font-size:16px}
 "use strict";
 const TOKEN = "__SB_TOKEN__";
 const $ = id => document.getElementById(id);
-const NAMES = {claude: "Claude Code", codex: "Codex", antigravity: "Antigravity"};
+const NAMES = {claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", dsh: "DeepSeek Harness"};
+// 用量、额度、技能这几处只管这三家；DeepSeek Harness 只接进了对话台
+const LOCAL_TOOLS = ["claude", "codex", "antigravity"];
 let pending = [];   // 待发送的附件
 let queue = [];     // 排着队的消息（工具在跑时发的，等这一轮做完再发）
 let P = {}, threads = [], cur = null, items = new Map(), seq = 0, running = null, approvals = new Map(), pollGen = 0, recent = null;
@@ -579,6 +658,7 @@ const ICON = {
   claude: () => svg('<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/>', "stroke:var(--claude);stroke-width:2.2"),
   codex: () => svg('<path d="M12 3.5 19.5 8v8L12 20.5 4.5 16V8z"/><circle cx="12" cy="12" r="2.6"/>', "stroke:var(--codex)"),
   antigravity: () => svg('<path d="M12 4 20 20H4z"/>', "stroke:var(--agy)"),
+  dsh: () => svg('<path d="M3 12.5C5.5 8.5 9 6.5 13 6.5c3.5 0 6 2 8 5-2 3-4.5 5-8 5-4 0-7.5-1.5-10-4z"/><circle cx="16.5" cy="11" r="1"/>', "stroke:var(--dsh)"),
   term: () => svg('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7.5 10 2.5 2-2.5 2M12.5 14.5H16"/>'),
   file: () => svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9.5 14.5l2 2 3.5-4"/>'),
   folder: () => svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', "width:13px;height:13px"),
@@ -593,6 +673,7 @@ const ICON = {
   more: () => svg('<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>', "width:14px;height:14px"),
   edit: () => svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', "width:14px;height:14px"),
   box: () => svg('<rect x="3" y="4" width="18" height="4.5" rx="1.2"/><path d="M5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5M10 12.5h4"/>', "width:14px;height:14px"),
+  fork: () => svg('<circle cx="7" cy="5.5" r="2.2"/><circle cx="17" cy="5.5" r="2.2"/><circle cx="12" cy="18.5" r="2.2"/><path d="M7 7.7v1.6a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3V7.7M12 12.3v4"/>'),
   copy: () => svg('<rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/>', "width:14px;height:14px"),
 };
 const picon = p => (ICON[p] || ICON.claude)();
@@ -681,26 +762,24 @@ function status(t){
   return h("span", {class: "stat faint"}, ago(t.updated));
 }
 
-const expandedChildren = new Set();
 const taskLabels = {working:"进行中", done:"做完", failed:"失败", cancelled:"已取消"};
 function childState(t){
   return t.waiting ? "等你确认" : t.running ? "进行中" : taskLabels[t.task_status] || "空闲";
 }
+// 照 T3 Code（SidebarThreadRow 的 subagentsBadge）：左栏不一条条列子任务，只挂一个角标「N 个子任务在跑」，
+// 有等你确认的另外标出来；做完的、失败的、旁聊都到这个对话右栏的「子对话」里看，点角标直接打开那一页。
+// 原来每个子任务都挂在左栏，一个主对话下面能堆二十条（2026-12-23 用户截图）。
 function childLinks(t){
   const kids = t.children || [];
-  if (!kids.length) return null;
-  const tasks = kids.filter(c => c.kind === "delegate"), open = expandedChildren.has(t.id);
-  const count = tasks.length ? "子任务 " + tasks.length + " · " + tasks.filter(c => c.running).length + " 个在跑" : "";
-  const side = kids.length - tasks.length;
+  const live = kids.filter(c => c.kind === "delegate" && c.running).length, waiting = kids.filter(c => c.waiting).length;
+  if (!live && !waiting) return null;
+  const text = [live ? live + " 个子任务在跑" : "", waiting ? waiting + " 个等你确认" : ""].filter(Boolean).join(" · ");
   return h("div", {class:"child-links", onclick:e => e.stopPropagation()},
-    h("button", {class:"ghost child-toggle", "aria-expanded":String(open), onclick:() => {
-      if (open) expandedChildren.delete(t.id); else expandedChildren.add(t.id);
-      renderList();
-    }}, open ? "▾ " : "▸ ", [count, side ? "旁聊 " + side : ""].filter(Boolean).join(" · ")),
-    open ? kids.map(c => h("button", {class:"ghost child-link", title:c.title, "data-child":c.id, onclick:async () => {
-      if (cur?.id !== t.id || page) await openThread(t.id);
-      if (cur?.id === t.id) setPanel(true, {kind:"side", id:c.id});
-    }}, (c.kind === "delegate" ? NAMES[c.provider] : "旁聊") + " · " + c.title + " · " + childState(c))) : null);
+    h("button", {class:"ghost child-toggle" + (waiting ? " wait" : ""), title:"在右栏「子对话」里看全部子任务和旁聊",
+      onclick: async () => {
+        if (cur?.id !== t.id || page) await openThread(t.id);
+        if (cur?.id === t.id) setPanel(true, {kind:"side"});
+      }}, h("span", {class:"dot"}), text));
 }
 function row(t, section){
   const drag = section !== "pinned" ? {} : {
@@ -823,6 +902,7 @@ function threadMenu(t, x, y){
     ["稍后提醒…", () => snoozeMenu({thread},x,y)],
     t.snooze_until != null && ["叫醒", () => change("wake",{thread})],
     ["加入分组…", () => joinGroup(t)],
+    !t.kind && ["换项目文件夹…", async () => { if (cur?.id !== t.id) await openThread(t.id); moveProject(); }],
     t.group_id && ["移出分组", () => change("group_remove",{thread})],
     ["归档", () => doArchive(t), ICON.box, "bad"]
   ]);
@@ -841,7 +921,7 @@ async function joinGroup(t){
 function groupMenu(g,t,x,y){
   const body = {group_id:g.id};
   contextMenu(x,y,[
-    ["在这个分组里新开对话", () => newDialog(t.cwd,g)],
+    ["在这个分组里新开对话", () => newConversation(t.cwd, g)],
     ["改名", async () => {
       const name = control("rename-group"); name.value = g.name;
       if (await confirmAction("分组改名",name,"保存")) await change("group_rename",{...body,name:name.value});
@@ -937,6 +1017,7 @@ document.addEventListener("keydown", e => {
 // ---------- 主区域：对话、同步设置、用量 ----------
 let page = "", usageRange = "7d", usageRequest;
 function showPage(next, openingThread = false){
+  document.body.classList.remove("nav");
   if (page === next) return;
   closeFind();
   page = next;
@@ -962,6 +1043,22 @@ if (window.sbDesktop) {
   window.addEventListener("hashchange", () => showPage(pageFromHash()));
   window.sbDesktop.onOpenThread?.(id => openThread(id).catch(e => toast(e.message)));
 }
+// ---------- 手机 ----------
+// 手机竖屏先看到对话列表；安卓的返回键依次关：弹窗、菜单、右栏、设置页，最后回到列表。
+const phone = matchMedia("(max-width:700px)");
+if (window.sbMobile) document.body.classList.add("phone");    // 在安卓版同桥里打开的
+$("b-menu").onclick = () => document.body.classList.add("nav");
+window.sbBack = () => {
+  const open = [...document.querySelectorAll("dialog[open]")].pop();
+  if (open){ if (open.dispatchEvent(new Event("cancel", {cancelable:true}))) open.close(); return true; }
+  const menu = document.querySelector(".cmenu,.menu:not([hidden])");
+  if (menu){ document.body.click(); menu.matches(".cmenu") ? menu.remove() : menu.hidden = true; return true; }
+  if (document.body.classList.contains("nav")) return false;
+  if (!page && !panel.hidden){ setPanel(false); return true; }
+  if (page){ showPage(""); return true; }
+  document.body.classList.add("nav");
+  return true;
+};
 function pageFromHash(){ return ["#usage", "#sync", "#settings"].includes(location.hash) ? location.hash.slice(1) : ""; }
 
 const usageCard = (title, ...rows) => h("section", {class:"usage-card"}, h("h3", {}, title), ...rows);
@@ -969,7 +1066,8 @@ const count = n => n.toLocaleString("zh-CN");
 const hitRate = row => (100 * row.cache_hit_rate).toFixed(1) + "%";
 function dollars(row){
   if (row.calls && row.unpriced_calls === row.calls) return "没有价格";
-  return "$" + row.cost_usd.toLocaleString("zh-CN", {minimumFractionDigits:2, maximumFractionDigits:6});
+  // 一美元以上到分就够（$592.00666 看着累）；零头小的才多留几位
+  return "$" + row.cost_usd.toLocaleString("zh-CN", {minimumFractionDigits:2, maximumFractionDigits: row.cost_usd >= 1 ? 2 : 6});
 }
 async function loadUsage(){
   if (page !== "usage") return;
@@ -1016,8 +1114,8 @@ async function loadQuota(box, signal){
     const data = await api("/api/usage/quota", undefined, {signal});
     if (signal.aborted) return;
     box.replaceChildren(title);
-    for (const [id, name] of Object.entries(NAMES)){
-      const group = data[id], row = h("section", {}, h("h4", {}, name));
+    for (const id of LOCAL_TOOLS){
+      const group = data[id], name = NAMES[id], row = h("section", {}, h("h4", {}, name));
       if (id === "antigravity"){
         const toggle = h("input", {type:"checkbox", id:"quota-agy", role:"switch", checked:group.enabled});
         row.append(h("label", {}, toggle, "打开后会运行 agy 自己的 usage 命令，它会联网查你的额度"));
@@ -1043,7 +1141,7 @@ async function loadQuota(box, signal){
   }
 }
 function accessForm(wrap, tools){
-  const fields = Object.keys(NAMES).map(tool => h("input", {type:"checkbox", role:"switch", value:tool, checked:tools[tool].allowed}));
+  const fields = LOCAL_TOOLS.map(tool => h("input", {type:"checkbox", role:"switch", value:tool, checked:tools[tool].allowed}));
   const save = h("button", {class:"primary", id:"usage-save", onclick:async () => {
     save.disabled = true;
     for (const f of fields) f.disabled = true;
@@ -1076,13 +1174,24 @@ function dayChart(days){
     })),
     h("div", {class:"usage-head muted small"}, dates[0], h("span", {class:"sp"}), dates.at(-1)));
 }
+// 每个模型的单价（每百万 token 美元），写在模型名下面；说明从哪来的
+const PRICE_FROM = {builtin: "官网价", custom: "自己填的", t3_example: "T3 参考价，没核实"};
+function unitPrice(row){
+  if (!row.price) return h("div", {class: "unit muted"}, "没有单价");
+  const $n = v => "$" + Number(v).toString();
+  const p = row.price;
+  return h("div", {class: "unit muted"}, "每百万 token：输入 " + $n(p.input) + " · 输出 " + $n(p.output) + " · 写缓存 " + $n(p.cache_write)
+    + " · 读缓存 " + $n(p.cache_read), PRICE_FROM[row.price_source] ? h("span", {class: "from"}, PRICE_FROM[row.price_source]) : null);
+}
 function usageTable(groups, models){
   const title = models ? "模型" : "工具";
   const rows = Object.entries(groups).sort((a,b) => b[1].total_tokens - a[1].total_tokens);
-  const table = h("table", {}, h("thead", {}, h("tr", {}, ...[title,"调用次数","token","缓存命中率","估算花费"].map(s => h("th", {}, s)))),
+  const heads = [title,"调用次数","token","缓存命中率","估算花费"];
+  const table = h("table", {class: models ? "usage-models" : ""}, h("thead", {}, h("tr", {}, ...heads.map(s => h("th", {}, s)))),
     h("tbody", {}, ...rows.map(([key,row]) => h("tr", {},
-      h("td", {}, models ? key : NAMES[key]), h("td", {}, count(row.calls)), h("td", {}, count(row.total_tokens)),
-      h("td", {}, hitRate(row)), h("td", {}, models ?
+      h("td", {class: "name"}, models ? key : NAMES[key], models ? unitPrice(row) : null),
+      h("td", {"data-l": "调用"}, count(row.calls)), h("td", {"data-l": "token"}, count(row.total_tokens)),
+      h("td", {"data-l": "缓存命中"}, hitRate(row)), h("td", {class: "cost"}, models ?
         h("button", {class:"ghost price", title:"填写每百万 token 的价格", onclick:() => priceForm(key, row)},
           row.price ? dollars(row) + " · 改价" : "没有价格 · 填价格") : dollars(row))))));
   return usageCard("按" + title, rows.length ? table : "这段时间没有记录。");
@@ -1182,21 +1291,35 @@ async function refreshRepo(){
 // ---------- 打开一个对话 ----------
 async function openThread(id, refresh = false){
   const gen = stopPoll();
-  if (!refresh) showPage("", true);
-  const v = await api(`/api/desk/thread?id=${encodeURIComponent(id)}`);
+  if (!refresh){ document.body.classList.remove("nav"); showPage("", true); }
+  // 点下去马上有反应：标题先换成要去的那个，原来的内容变淡，数据到了再换上
+  const going = !refresh && id !== cur?.id ? threads.find(t => t.id === id) : null;
+  if (going){ $("t-title").textContent = going.title || "（未命名）"; $("col").classList.add("switching"); }
+  let v;
+  // 手机上先只取最近的一段：上千条记录的对话一次有好几 MB。翻到头、查找、开右栏时再把前面的取来
+  const part = TAIL && !(refresh && id === cur?.id && !missing) ? "&tail=" + TAIL : "";
+  try { v = await api(`/api/desk/thread?id=${encodeURIComponent(id)}` + part); }
+  catch (e){
+    if (going && gen === pollGen){ $("col").classList.remove("switching"); $("t-title").textContent = cur?.title || "（未命名）"; }
+    throw e;
+  }
   if (gen !== pollGen) return;
   cur = v.thread; items = new Map(v.items.map(i => [i.id, i])); seq = v.seq; running = v.running;
-  approvals = new Map(v.approvals.map(a => [a.id, a])); queue = v.queue || [];
+  liveActive = running ? Date.now() / 1000 - (running.idle || 0) : 0;
+  missing = v.earlier || 0; loadedFrom = missing ? v.items[0]?.ordinal || 0 : 0; loadingAll = null;
+  approvals = new Map(v.approvals.map(a => [a.id, a])); queue = v.queue || []; background = v.background || [];
   markSeen();
   $("top").hidden = $("cwrap").hidden = !!page;
   showDraft();
   $("t-pb").replaceWith(Object.assign(projBadge(cur.cwd), {id: "t-pb"}));
-  $("t-proj").textContent = base(cur.cwd); $("t-proj").title = cur.cwd;
+  $("t-proj").textContent = base(cur.cwd); $("t-proj").title = cur.kind ? cur.cwd : cur.cwd + "\n点这里换项目文件夹";
+  $("t-proj").classList.toggle("can", !cur.kind);
   $("t-title").textContent = cur.title || "（未命名）";
   projectDetails(cur);
   resetPanel();
   $("t-native").textContent = Object.keys(v.native).length ? "已接上：" + Object.keys(v.native).map(k => NAMES[k]).join("、") : "";
-  if (!refresh) setSelection(cur.provider, cur.model, cur.mode, cur.effort || "");
+  // 子任务和旁聊的权限跟着主对话走，不套总设置
+  if (!refresh) setSelection(cur.provider, cur.model, cur.kind ? cur.mode : keptMode(cur.mode), cur.effort || "");
   renderAll(); loadThreads(); poll(gen);
   if (!running && items.size) suggestNext();
 }
@@ -1226,7 +1349,7 @@ function confirmAction(title, content, label){
   });
 }
 
-const settingsTabs = {connect:"工具接入", chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", archive:"归档", about:"关于"};
+const settingsTabs = {connect:"工具接入", chat:"聊天", keys:"快捷键", appearance:"显示", snooze:"稍后提醒", tools:"工具服务", scripts:"项目脚本", mobile:"手机", archive:"归档", about:"关于"};
 let settingsTab = "connect";
 function openConnect(){
   settingsTab = "connect";
@@ -1234,7 +1357,7 @@ function openConnect(){
 }
 // 工具接入：每家一张卡片。先画出来写「检测中」，查好一家填一家（查一家要两三秒）。
 // 每家都能设：在同桥里用不用、默认模型和思考等级、程序位置；能用的可以换账号、退出登录。
-const CONNECT_TOOLS = ["claude", "codex", "antigravity"];
+const CONNECT_TOOLS = ["claude", "codex", "antigravity", "dsh"];
 async function reloadProviders(){
   const r = await api("/api/desk/providers");
   P = Object.fromEntries(r.providers.map(p => [p.id, p]));
@@ -1250,7 +1373,7 @@ function recheckConnect(card, id){
   fillConnect(fresh, id);
 }
 function renderConnect(box){
-  box.append(hint("同桥用你电脑上的 Claude Code、Codex、Antigravity 来对话。接好任意一家就能开始用；哪家没接好，照卡片上的提示点一下。"));
+  box.append(hint("同桥用你电脑上的 Claude Code、Codex、Antigravity、DeepSeek Harness 来对话。接好任意一家就能开始用；哪家没接好，照卡片上的提示点一下。"));
   for (const id of CONNECT_TOOLS){
     const card = connectCard(id);
     box.append(card);
@@ -1274,7 +1397,14 @@ async function fillConnect(card, id){
     try { await deskPost("connect_login", {tool:id}); recheckConnect(card, id); }
     catch (e){ toast(e.message); }
   };
-  if (tool.state === "ready"){
+  if (tool.state === "missing") parts.push(...installParts(tool, card));
+  else if (tool.login === false){   // DeepSeek Harness 没有登录：模型和密钥在它自己的配置里
+    if (tool.state === "ready" && tool.config) parts.push(h("p", {class:"small muted cc-config"}, tool.config));
+    parts.push(h("div", {class:"dbar cc-actions"},
+      h("button", {class:"cc-open-config", onclick:async () => {
+        try { await deskPost("connect_config", {tool:id}); } catch (e){ toast(e.message); }
+      }}, "打开配置文件夹"), again));
+  } else if (tool.state === "ready"){
     parts.push(h("div", {class:"dbar cc-actions"},
       h("button", {class:"cc-login", disabled:tool.logging_in, onclick:login}, tool.logging_in ? "等你登录…" : "换账号"),
       h("button", {class:"danger cc-logout", onclick:async e => {
@@ -1296,14 +1426,6 @@ async function fillConnect(card, id){
       : "点「登录」会打开一个命令窗口，照提示登完它会自己关掉，这里会自动变成「可以用」。"),
       h("div", {class:"dbar cc-actions"},
         h("button", {class:"primary cc-login", disabled:tool.logging_in, onclick:login}, tool.logging_in ? "等你登录…" : "登录"), again));
-  } else {
-    const ins = tool.install || {};
-    parts.push(h("p", {class:"small muted"}, ins.note || ""),
-      h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
-        h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
-      h("div", {class:"dbar cc-actions"},
-        ins.url ? h("button", {onclick:async () => { try { await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
-        h("button", {onclick:() => recheckConnect(card, id)}, "装好了，重新检测")));
   }
   if (tool.prefs) parts.push(connectPrefs(tool, prefs, card));
   card.replaceChildren(...parts);
@@ -1312,11 +1434,25 @@ async function fillConnect(card, id){
     if (card.isConnected && page === "settings" && settingsTab === "connect") recheckConnect(card, id);
   }, 3000);
 }
+function installParts(tool, card){
+  const ins = tool.install || {};
+  return [h("p", {class:"small muted"}, ins.note || ""),
+    h("div", {class:"cc-cmd"}, h("code", {}, ins.command || ""),
+      h("button", {class:"ghost", title:"复制命令", "aria-label":"复制命令", onclick:() => copy(ins.command || "")}, ICON.copy())),
+    h("div", {class:"dbar cc-actions"},
+      ins.url ? h("button", {onclick:async () => { try { if (window.sbMobile) window.open(ins.url, "_blank"); else await deskPost("open_web", {url:ins.url}); } catch (e){ toast(e.message); } }}, "打开官方说明") : null,
+      h("button", {onclick:() => recheckConnect(card, tool.id)}, "装好了，重新检测"))];
+}
 // 同桥自己记的设置，不改这家工具自己的配置
 function connectPrefs(tool, prefs, card){
   const id = tool.id, models = P[id]?.models || [];
-  const save = async (patch, control) => {
+  // 一张卡片上的保存一个接一个：后一次要带上前一次存好的结果，不能同时发出去互相覆盖
+  let saving = Promise.resolve();
+  const save = (patch, control) => {
     if (control) control.disabled = true;
+    return saving = saving.then(() => saveNow(patch, control));
+  };
+  const saveNow = async (patch, control) => {
     try {
       const saved = await deskPost("connect_prefs", {tool:id, enabled:prefs.enabled, exe:prefs.exe, model:prefs.model, effort:prefs.effort, ...patch});
       Object.assign(prefs, saved);
@@ -1354,7 +1490,7 @@ function connectPrefs(tool, prefs, card){
       prefLine(h("div", {}, "默认思考等级"), pickE));
   } else if (prefs.enabled) box.append(hint("接好以后才能选默认模型和思考等级。"));
   const exe = h("input", {type:"text", class:"cp-exe", value:prefs.exe, spellcheck:false, autocomplete:"off",
-    placeholder:"完整路径，例如 C:\\…\\" + {claude:"claude.exe", codex:"codex.exe", antigravity:"agy.exe"}[id]});
+    placeholder:"完整路径，例如 C:\\…\\" + {claude:"claude.exe", codex:"codex.exe", antigravity:"agy.exe", dsh:"dsh.cmd"}[id]});
   box.append(h("details", {class:"cc-exe", open:!!prefs.exe},
     h("summary", {}, "程序位置 · " + (prefs.exe && !tool.exe_missing ? "已指定" : "自动找")),
     hint(tool.exe_missing ? "指定的位置找不到程序了，现在用的是自动找到的：" + (tool.path || "没找到")
@@ -1363,6 +1499,64 @@ function connectPrefs(tool, prefs, card){
       h("button", {class:"cp-exe-save", onclick:e => save({exe:exe.value.trim()}, e.currentTarget)}, "保存"),
       prefs.exe ? h("button", {class:"ghost cp-exe-auto", onclick:e => save({exe:""}, e.currentTarget)}, "恢复自动") : null)));
   return box;
+}
+// 绑定手机：扫码一次有效，十分钟过期。手机上打开这一页，只给手机自己的设置。
+async function renderMobile(box){
+  if (window.sbMobile){
+    box.append(usageCard("这台手机", hint("通知、锁屏验证和解除绑定都在这里。绑定别的手机要在电脑上操作。"),
+      h("p", {}, h("button", {onclick:() => window.sbMobile.settings()}, "打开手机设置"))));
+    return;
+  }
+  const info = await api("/api/mobile");
+  const url = h("input", {type:"text", id:"mobile-url", value:info.url, placeholder:"https://你的域名/sbm", spellcheck:"false"});
+  const state = h("p", {id:"mobile-state", class:"small muted"}), list = h("div", {id:"mobile-list"}), code = h("div", {id:"mobile-code"});
+  const card = usageCard("用手机操作这台电脑",
+    hint("手机装上同桥安卓版，扫码绑定后就能在外面看进度、发消息、确认操作，也能开终端、改设置。内容端到端加密，服务器只转交密文。"),
+    field("手机中转地址", url), state);
+  const toggle = h("button", {id:"mobile-toggle"}), add = h("button", {id:"mobile-add", class:"primary"}, "绑定一台手机");
+  card.append(h("p", {class:"pref-line"}, toggle, add), code, list);
+  box.append(card);
+  let on = info.on, waiting = false, before = new Set(info.devices.map(d => d.id));
+  const paint = r => {
+    on = r.on;
+    toggle.textContent = r.on ? "关闭手机端" : "打开手机端";
+    add.hidden = !r.on;
+    state.textContent = {off:"没有打开", connecting:"正在连接手机中转…", online:"已连上手机中转", error:r.problem}[r.status];
+    state.classList.toggle("warn", r.status === "error");
+    if (waiting && r.devices.some(d => !before.has(d.id))){ waiting = false; code.replaceChildren(); toast("手机已绑定"); }
+    if (waiting && !r.pending){ waiting = false; code.replaceChildren(hint("二维码已过期，重新生成一张。")); }
+    list.replaceChildren(...(r.devices.length ? [h("h4", {}, "已绑定的手机")] : []), ...r.devices.map(d => prefLine(
+      h("div", {}, d.name, hint(d.online ? "在线" : d.last ? "上次连接 " + when(d.last) : "还没连过")),
+      h("button", {class:"danger", onclick:async () => {
+        if (!confirm(`解除「${d.name}」的绑定？它会立刻断开，要再用得重新扫码。`)) return;
+        try { paint(await api("/api/mobile/remove", {dev:d.id})); } catch (e){ toast(e.message); }
+      }}, "解除绑定"))));
+  };
+  const save = async next => {
+    toggle.disabled = true;
+    try { paint(await api("/api/mobile/config", {url:url.value, on:next})); } catch (e){ toast(e.message); }
+    finally { toggle.disabled = false; }
+  };
+  toggle.onclick = () => save(!on);
+  url.onchange = () => { if (on) save(true); };
+  add.onclick = async () => {
+    add.disabled = true;
+    try {
+      const r = await api("/api/mobile/add", {});
+      before = new Set((await api("/api/mobile")).devices.map(d => d.id)); waiting = true;
+      const qr = h("div", {class:"qr", role:"img", "aria-label":"绑定二维码"});
+      qr.innerHTML = r.svg;
+      code.replaceChildren(hint("用手机上的同桥扫码。只能用一次，十分钟内有效；它等于这台电脑的钥匙，别发给别人。"), qr,
+        prefLine(h("div", {}, hint("扫不了就复制绑定码，粘贴到手机上")), h("button", {onclick:() => copy(r.code)}, "复制绑定码"),
+          h("button", {onclick:async () => { waiting = false; code.replaceChildren(); paint(await api("/api/mobile/cancel", {})); }}, "取消")));
+    } catch (e){ toast(e.message); }
+    finally { add.disabled = false; }
+  };
+  paint(info);
+  const timer = setInterval(async () => {
+    if (!card.isConnected) return clearInterval(timer);
+    try { paint(await api("/api/mobile")); } catch {}
+  }, 2000);
 }
 async function loadSettings(tab = settingsTab){
   if (page !== "settings") return;
@@ -1380,6 +1574,7 @@ async function loadSettings(tab = settingsTab){
     if (tab === "snooze") renderPresets(box,(await api("/api/desk/snooze_presets")).presets);
     if (tab === "tools") renderTools(box, await deskPost("tools"));
     if (tab === "connect") renderConnect(box);
+    if (tab === "mobile") await renderMobile(box);
     if (tab === "about"){
       const data = await deskPost("about");
       box.append(usageCard("同桥", "版本 · " + data.version, h("h4", {}, "数据目录"), h("code", {}, data.state)));
@@ -1424,7 +1619,7 @@ const commands = {
   new:["新对话","Ctrl+Alt+N"], background:["发送后再开新草稿","Ctrl+Enter"], usage:["用量","Ctrl+U"],
   next:["下一个对话","Ctrl+Alt+ArrowDown"], previous:["上一个对话","Ctrl+Alt+ArrowUp"]
 };
-let prefs = {keys:{}, tools:"line", follow:"queue", sendKey:"enter", theme:"system"}, savingPrefs = false;
+let prefs = {keys:{}, tools:"line", follow:"steer", sendKey:"enter", theme:"system", mode:"", resume:"on"}, savingPrefs = false;
 const lightSystem = matchMedia("(prefers-color-scheme: light)");
 function applyTheme(){
   document.documentElement.dataset.theme = prefs.theme === "system" ? (lightSystem.matches ? "light" : "dark") : prefs.theme;
@@ -1487,8 +1682,24 @@ function choice(box, key, id, title, names, current = prefs[key]){
   box.append(field(title, pick));
 }
 function renderChat(box){
-  choice(box, "follow", "follow", "跟进方式", {queue:"排队，等这轮结束再发", steer:"插话，接着这轮说"});
+  const tiers = {"":"不固定：每个对话各记各的", ask:"每次都问", edits:"自动改文件", auto:"自动审查", full:"完全放开", default:"按各工具自己的默认"};
+  const perm = h("select", {id:"perm-mode"}, ...Object.entries(tiers).map(([value,label]) => h("option", {value, selected:prefs.mode === value}, label)));
+  perm.onchange = async () => {
+    const next = perm.value;
+    if (next === "full" && !await confirmAction("所有对话都完全放开权限？", "AI 改文件、跑命令都不再问你，新对话、旧对话都一样。只在信任这些项目时开启。", "确认放开")){
+      perm.value = prefs.mode; return;
+    }
+    await savePrefs(box, {mode:next});
+    if (cur && !cur.kind && prefs.mode === next) setSelection(sel.provider, sel.model, keptMode(cur.mode));
+  };
+  box.append(field("权限（所有对话都用这一档）", perm),
+    hint("一直记着，重启、换对话、新建对话都用它；在输入框下面换权限也会改这里。「先出计划」只管当时那个对话。某个工具不支持这一档时，那个工具退回「每次都问」。"));
+  choice(box, "follow", "follow", "回答中再发消息", {steer:"插话：手上这一步做完就读到", queue:"排队：等整轮做完再发"});
   box.append(hint("不支持插话时会自动排队。回答中按 " + sendKeys()[1] + " 临时换另一种方式。"));
+  const resume = h("input", {type:"checkbox", id:"resume-on-restart", checked:prefs.resume !== "off"});
+  resume.onchange = () => savePrefs(box, {resume:resume.checked ? "on" : "off"});
+  box.append(prefLine(h("label", {}, resume, " 同桥重启后，接着做被打断的那一轮")),
+    hint("同桥退出、升级重启或意外关掉时还在跑的对话，下次启动后自动接着做，并提醒 AI：重做会改动东西的操作之前，先核对上次有没有做成。你自己点了停止的、出错结束的、正等你确认的不会自动接；同一轮只接一次。"));
   choice(box, "sendKey", "send-key", "发送键", {enter:"回车发送，Shift+回车换行", ctrl:"Ctrl+回车发送，回车换行"});
   if (shortcut("background")) box.append(hint("新对话里按 " + keyLabel(shortcut("background")) + " 发送后再开新草稿。"));
   choice(box, "theme", "theme", "主题", {system:"跟随系统", light:"浅色", dark:"深色"});
@@ -1611,8 +1822,8 @@ function renderTools(box, data){
       h("button", {onclick:() => serverDialog(row.name, row.config)}, "加入")));
   }
   box.append(h("h3", {}, "技能"), hint("按工具设置。这里只列出用户目录里的技能。"));
-  for (const [provider, title] of Object.entries(NAMES)){
-    const rows = data.skills.filter(s => s.provider === provider);
+  for (const provider of LOCAL_TOOLS){
+    const title = NAMES[provider], rows = data.skills.filter(s => s.provider === provider);
     box.append(h("h4", {}, title));
     if (!rows.length) box.append(hint("没有发现技能。"));
     for (const skill of rows) box.append(prefLine(h("div", {}, skill.name, hint(skill.description)),
@@ -1858,7 +2069,7 @@ function pickModel(e,provider,model){
     if (index < 0) choices.push([provider,model]);
     else if (choices.length > 1) choices.splice(index,1);
     const [first,modelId] = choices[0];
-    setSelection(first,modelId,sel.mode === "full" && choices.some(([p]) => p !== sel.provider) ? "ask" : sel.mode);
+    setSelection(first,modelId,prefs.mode || (sel.mode === "full" && choices.some(([p]) => p !== sel.provider) ? "ask" : sel.mode));
     multi = choices;
     paintSelection();
     input.focus({preventScroll:true});
@@ -1869,7 +2080,7 @@ function pickModel(e,provider,model){
   }
   const def = sel.provider !== provider ? P[provider]?.defaults?.effort : "";
   const levels = (P[provider]?.models || []).find(m => model ? m.id === model : m.default)?.efforts || [];
-  setSelection(provider,model,sel.provider !== provider && sel.mode === "full" ? "ask" : sel.mode,
+  setSelection(provider,model,prefs.mode || (sel.provider !== provider && sel.mode === "full" ? "ask" : sel.mode),
     def && levels.includes(def) ? def : undefined);
   rememberChoice();
   box.hidden = true; input.focus();
@@ -1884,9 +2095,18 @@ function effortOptions(){
   return levels[0].filter(v => typeof v === "string" && v && levels.every(xs => xs.includes(v)));
 }
 function effortLabel(value){
-  const labels = {none:"关闭",minimal:"最低",low:"低",medium:"中",high:"高",xhigh:"超高",extra:"超高",max:"最高",ultra:"极高",persistent:"持续思考"};
+  const labels = {none:"关闭",off:"关闭",minimal:"最低",low:"低",medium:"中",high:"高",xhigh:"超高",extra:"超高",max:"最高",ultra:"极高",persistent:"持续思考"};
   const key = value.toLowerCase();
   return !value ? "默认" : Object.hasOwn(labels,key) ? labels[key] : value;
+}
+// 权限是长期记住的一个总设置（存在后台，重启、换对话、手机上都一样）：选一次，所有对话都用它，直到你再改。
+// 空着表示没定过，各对话用自己记的。某个工具不支持这一档时，由 setSelection 只在那个工具上退回「每次都问」。
+const keptMode = own => prefs.mode || own;
+async function keepMode(mode){
+  if (mode === "plan" || prefs.mode === mode) return;   // 「先出计划」只是这个对话一时的做法，不当成长期设置
+  prefs.mode = mode;
+  try { prefs = await deskPost("save_preferences", {...prefs, mode}); }
+  catch (e){ toast("权限这次没能长期记住：" + e.message); }
 }
 // 你亲手调过工具、模型、权限或思考等级就记下来，新对话默认沿用（打开旧对话时读它自己的设置，不算调过）
 function rememberChoice(){
@@ -1965,7 +2185,7 @@ function openMenu(id){
           if (m.id === "full" && sel.mode !== "full" &&
               !await confirmAction("完全放开权限？", "AI 改文件、跑命令都不再问你。只在信任这个项目时开启。", "确认放开")) return;
           if (thread !== cur?.id || sel.provider !== p.id) return;
-          sel.mode = m.id; paintSelection(); rememberChoice(); $("text").focus();
+          sel.mode = m.id; paintSelection(); rememberChoice(); keepMode(m.id); $("text").focus();
         }}, m.label);
       return m.supported ? button : h("div", {title:m.note}, button);
     }));
@@ -1994,8 +2214,8 @@ const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]*?\S)\*\*|~~
 function link(href, kids){
   if (/^https?:\/\//i.test(href)) return h("a", {href, target: "_blank", rel: "noopener noreferrer"}, ...kids);
   // 本机文件：点了先问后台这是什么，再决定在右栏看、弹窗给选项，还是只给「在资源管理器中显示」
-  if (localHref(href)) return h("a", {class: "lnk", href: "#", title: href.replace(/^<|>$/g, ""),
-    onclick: e => { e.preventDefault(); localLink(href); }}, ...kids);
+  if (localHref(href)) return h("a", {class: "lnk" + (/[\\/][^\\/]+\.[a-z0-9]{1,8}(?:[:#][\w-]*)?$/i.test(href) ? " file" : ""),
+    href: "#", title: href.replace(/^<|>$/g, ""), onclick: e => { e.preventDefault(); localLink(href); }}, ...kids);
   return h("span", {class: "lnk", title: href}, ...kids);   // 其他协议（mailto: 等）：只显示
 }
 function localHref(href){
@@ -2009,17 +2229,36 @@ const LINK_TEXT = /\.(txt|md|csv|tsv|log|json|xml|ya?ml|toml|ini)$/i;
 const LINK_KINDS = [[/\.pdf$/i, "PDF 文档"], [/\.(docx?|odt|rtf)$/i, "Word 文档"], [/\.(xlsx?|ods|csv|tsv)$/i, "表格"],
   [/\.(pptx?|odp)$/i, "演示文稿"], [/\.(png|jpe?g|gif|bmp|webp|tiff?|ico|heic)$/i, "图片"], [/\.(mp4|mkv|mov|avi|webm|wmv)$/i, "视频"],
   [/\.(mp3|wav|flac|m4a|aac|ogg)$/i, "音频"], [/\.(zip|7z|rar)$/i, "压缩包"], [LINK_TEXT, "文本"]];
+// 对话里的本机文件，经后台取（手机上也走这里）。只读文件内容，不在电脑上打开
+const localFileUrl = (id, href) => "/api/desk/local-file?thread=" + encodeURIComponent(id) + "&href=" + encodeURIComponent(href);
+const IMG_HREF = /\.(png|jpe?g|gif|webp|bmp|ico)(?:[:#][\w-]*)?$/i;
+function localImage(href, alt){
+  const id = cur?.id;
+  if (!id) return link(href, [alt || href]);
+  const img = h("img", {class: "limg", alt: alt || "", title: alt || href, src: localFileUrl(id, href) + "&t=" + TOKEN,
+    onclick: () => localLink(href)});
+  img.onerror = () => img.replaceWith(link(href, [alt || href]));      // 图不在了：退回成普通链接
+  return img;
+}
+const viewable = d => d.inside && d.exists && !d.is_dir && d.kind === "other";    // 项目里的代码和脚本：能在右栏看内容
 async function localLink(href){
   const id = cur?.id;
   if (!id) return;
   let d;
   try { d = (await api("/api/desk/local-link", {thread: id, href, action: "info"})).link; }
   catch (e){ return toast(e.message); }
-  // 项目里的代码和文本：直接在右栏「文件」里看（只读）
-  if (d.inside && d.exists && !d.is_dir && (d.kind === "other" || LINK_TEXT.test(d.name))){
-    setPanel(true, {kind: "file", path: d.rel});
+  // 手机上：文件下载到手机、用手机上的程序打开（「在资源管理器中显示」「用默认程序打开」都会弹在电脑屏幕上，手机上没用）。
+  // 只有项目里的代码和脚本照旧在右栏看（手机上一般没有打开它们的程序）
+  if (window.sbMobile && !viewable(d)){
+    if (!d.exists) return toast("这个文件现在不在了");
+    if (d.is_dir) return toast("这是电脑上的一个文件夹，手机上打不开；要里面哪个文件，让它把那个文件的完整路径写出来");
+    if (!window.sbMobile.download) return toast("手机上的同桥太旧了，装新版才能把文件下载到手机");
+    toast("正在把「" + d.name + "」下载到手机…");
+    try { toast(await window.sbMobile.download(localFileUrl(id, href), d.name) || "已下载"); }
+    catch (e){ toast(e.message || "没下载成功"); }
     return;
   }
+  // 电脑上：一律像打开文件那样弹框，由你选怎么打开；不再直接进右栏（2026-12-23 用户要求）
   const dialog = $("d-link"), body = $("link-body"), bar = $("link-bar");
   const kind = d.is_dir ? "文件夹" : d.kind === "rdp" ? "远程桌面连接" : d.kind === "other" ? "程序、脚本或其他文件"
     : (LINK_KINDS.find(([re]) => re.test(d.name)) || [, "文件"])[1];
@@ -2034,7 +2273,8 @@ async function localLink(href){
       ? h("div", {}, "会把本机的这些共享给远程电脑：", h("ul", {}, ...r.shares.map(s => h("li", {}, s))))
       : h("div", {}, "不共享本机的剪贴板、磁盘等。"));
     notes.push(h("div", {}, "只连你认识的机器；Windows 还会再弹一次安全提示。"));
-  } else if (d.kind === "other") notes.push("这类文件可能是程序或脚本，不从对话里直接打开，可以在资源管理器里看。");
+  } else if (d.kind === "other") notes.push(viewable(d) ? "这类文件可能是程序或脚本，用默认程序打开常常就是直接运行，所以这里不给；可以在右栏看内容。"
+    : "这类文件可能是程序或脚本，不从对话里直接打开，可以在资源管理器里看。");
   body.replaceChildren(
     h("div", {class: "lk-head"}, h("div", {class: "lk-ico"}, d.is_dir ? ICON.folder() : ICON.file()),
       h("div", {style: "min-width:0"}, h("p", {class: "lk-name", id: "link-title"}, d.name || d.path), h("div", {class: "lk-kind"}, where)),
@@ -2046,12 +2286,13 @@ async function localLink(href){
     try { await api("/api/desk/local-link", {thread: id, href, action}); dialog.close(); if (done) toast(done); }
     catch (e){ toast(e.message); }
   };
-  // 左边次要、右边主要；右栏只能看文本，打不开的二进制文件不给「在右栏查看」（文本文件根本不会弹这个框）
+  // 左边次要、右边主要。能用默认程序打开的给「用默认程序打开」；项目里的代码和脚本不给（双击可能直接运行），给「在右栏看」
   const buttons = [];
   if (d.exists || d.parent_exists) buttons.push(h("button", {onclick: act("reveal")}, d.exists ? "在资源管理器中显示" : "打开所在文件夹"));
   const primary = !d.exists ? null : d.kind === "rdp" ? ["连接远程桌面", "正在打开远程桌面…"]
     : d.kind === "open" ? ["用默认程序打开"] : d.kind === "dir" ? ["打开文件夹"] : null;
   if (primary) buttons.push(h("span", {class: "sp"}), h("button", {class: "primary", onclick: act("open", primary[1])}, primary[0]));
+  else if (viewable(d)) buttons.push(h("span", {class: "sp"}), h("button", {class: "primary", onclick: () => { dialog.close(); setPanel(true, {kind: "file", path: d.rel}); }}, "在右栏看"));
   bar.replaceChildren(...buttons);
   dialog.showModal();
 }
@@ -2063,6 +2304,11 @@ function inline(s){
     else if (m[3] != null) out.push(h("strong", {}, ...inline(m[3])));
     else if (m[4] != null) out.push(h("del", {}, ...inline(m[4])));
     else if (m[5] != null) out.push(h("em", {}, ...inline(m[5])));
+    else if (m[6] != null && s[m.index - 1] === "!" && localHref(m[7] ?? m[8]) && IMG_HREF.test(m[7] ?? m[8])){
+      // ![说明](本机图片的路径)：直接显示（网上的图不加载）
+      if (typeof out.at(-1) === "string" && out.at(-1).endsWith("!")) out[out.length - 1] = out.at(-1).slice(0, -1);
+      out.push(localImage(m[7] ?? m[8], m[6]));
+    }
     else if (m[6] != null) out.push(link(m[7] ?? m[8], inline(m[6])));   // m[7]：尖括号里的地址，可以带空格
     else if (m[9]) out.push(link(m[9], [m[9]]));
     last = re.lastIndex;
@@ -2152,17 +2398,38 @@ function md(src){
 
 // ---------- 一轮做完：工作过程收成「干了多久」，只露最后的回复（规则读的是 T3 的做法，自己重写） ----------
 const expanded = new Set();   // 展开了的轮（按这一轮用户消息的编号）
-// 只合并相邻的步骤。保留每一条原始消息及编号，引用仍能跳到具体回复。
+// 卡片标题：派活时的那句任务说明；以前的记录没存它，就写它干的第一件事（照原文，不猜是哪个派活）
+function agentHead(card){
+  const first = card.steps.find(x => x.kind === "assistant" && x.text?.trim()) || card.steps.find(x => x.text?.trim());   // 先它自己说的第一句，没有再用命令
+  const line = (card.agent.title || first?.text || "").trim().split("\n")[0];
+  const title = line ? (line.length > 72 ? line.slice(0, 69) + "…" : line) : (card.agent.name || card.agent.id);
+  const state = card.steps.some(x => x.status === "running") ? "进行中" : card.steps.some(x => x.status === "error") ? "有出错" : "";
+  return {title, state};
+}
+// 同一轮里同一个子代理只有一张卡片，放在它第一次出现的地方，后面的步骤都收进来。
+// 原来只合并挨着的步骤：几个子代理同时干活时步骤是交错来的，6 个子代理 788 步被切成了 328 张卡（2026-12-22 实测）。
+// 每一条原始消息和编号都留着，引用仍能跳到具体回复。
+// 子代理的类型名；没带上类型（名字就是内部编号，像 toolu_01…）就不写
+const agentKind = a => a.name && a.name !== a.id ? a.name : "";
 function agentCards(list){
   const result = [];
+  let open = new Map();
+  const known = new Map();     // 同一对话前面认得的：后台接着跑的那几轮常常只带编号
   for (const i of list){
+    if (i.kind === "user" && !i.data?.subagent && !i.data?.steer) open = new Map();      // 新的一轮
     const agent = i.data?.subagent;
     if (!agent?.id || needsAttention(i)){ result.push(i); continue; }
-    let card = result.at(-1);
-    if (!card?.steps || card.provider !== i.provider || card.agent.id !== agent.id){
+    const key = i.provider + "\n" + agent.id;
+    let card = open.get(key);
+    if (!card){
       card = {kind:"subagent",agent,provider:i.provider,id:i.id,steps:[]};
+      open.set(key, card);
       result.push(card);
     }
+    const best = known.get(key) || {};
+    card.agent = {...card.agent, name: agentKind(card.agent) || agentKind(agent) || best.name || card.agent.name,
+                  title: card.agent.title || agent.title || best.title};
+    known.set(key, {name: agentKind(card.agent) ? card.agent.name : undefined, title: card.agent.title});
     card.steps.push(i);
   }
   return result;
@@ -2193,7 +2460,7 @@ function visibleItems(list, busy, mode){
       if (answer) keep.add(answer);
       answer = null;
       keep.add(i);
-    } else if (needsAttention(i)) keep.add(i);
+    } else if (needsAttention(i) || i.data?.tasks) keep.add(i);     // 任务清单在极简模式里也留着
     else if (!i.data?.subagent && i.kind === "assistant" && i.status === "done" && i.text?.trim()) answer = i;
   }
   if (!busy && answer) keep.add(answer);
@@ -2251,7 +2518,7 @@ function plan(turn, live){
   if (!hidden.length && !tokens) return null;
   const end = info.ended || Math.max(turn.user.updated || 0, ...xs.map(i => i.updated || i.created || 0));
   const d = dur(end - turn.user.created);
-  return {keep, first: hidden[0]?.id, hidden: hidden.length, tokens, label: info.state === "stopped" ? `你在 ${d}后停下了` : `干了 ${d}`};
+  return {keep, first: hidden[0]?.id, hidden: hidden.length, tokens, label: info.state === "stopped" && !turn.user.data?.cut ? `你在 ${d}后停下了` : `干了 ${d}`};
 }
 function foldRow(uid, p, open){
   if (!p.hidden) return h("div", {class:"fold"}, p.label, p.tokens);
@@ -2306,6 +2573,8 @@ function setPanel(open, source = pane, jump){
   layoutPanel();
   if (!panel.hidden) loadPanel(source, jump);
   else clearPanel();
+  // 右栏里按轮次看改动要用到全部记录：手机上没取全的这时补上
+  if (open && missing) loadAll().then(() => { if (!panel.hidden) loadPanel(pane); }, () => {});
 }
 function resetPanel(){
   clearPanel();
@@ -2662,6 +2931,7 @@ function showBrowser(signal){
       if (guest.src === url.href && guest.loadURL) guest.loadURL(url.href).catch(() => message("没能打开网页，请检查网址。"));
       else guest.src = url.href;
     }
+    else if (window.sbMobile) window.open(url.href, "_blank");
     else deskPost("open_web", {url:url.href}).catch(err => toast(err.message));
   };
   address.focus();
@@ -2926,6 +3196,19 @@ function editReview(r){
   dialog.showModal();
   note.focus();
 }
+// 从一条回答分叉：新对话带着到这条回答为止的内容，建好就打开它（照 T3 Code 的 Fork from this response）
+async function forkFrom(item, button){
+  const from = cur?.id;
+  if (!from || button.disabled) return;
+  button.disabled = true;
+  try {
+    const r = await api("/api/desk/fork", {thread: from, item});
+    await loadThreads();
+    if (cur?.id === from) await openThread(r.thread.id);      // 等的时候你已经去了别的对话，就不拉你走
+    else toast("分叉好了，在左边的列表里");
+  } catch (err){ toast(err.message); }
+  finally { button.disabled = false; }
+}
 async function jumpToReview(r){
   if (cur?.id !== r.thread){
     try { await openThread(r.thread); } catch { return toast("找不到原来的对话"); }
@@ -2944,19 +3227,56 @@ function renderReviews(){
 function liveLabel(start){
   return (["hidden","zen"].includes(prefs.tools) ? "在想…" : "正在干活") + " · " + dur(Date.now() / 1000 - start);
 }
-function liveRow(user){
-  return h("div", {class: "live", id: "live", "data-start": String(user ? user.created : Date.now() / 1000)}, h("span", {class: "dot"}),
-    h("span", {id: "live-t"}, liveLabel(user?.created ?? Date.now() / 1000)));
+// 像 Claude Code 状态栏里的「↓ 170.5k tokens」：这一轮收到了多少，数字一直在涨就是在干活。
+// 一分钟以上什么都没收到，说出来：是在等命令跑完，还是真没动静了（可能卡住了，可以点停止）。
+// 不更早：Codex 开头先想二三十秒、什么都不发是常事（2026-12-22 实测 29 秒）
+let liveActive = 0;
+const fmtTokens = n => n >= 1000 ? (Math.round(n / 100) / 10) + "k" : String(Math.round(n));
+function liveText(start){
+  const tokens = running?.tokens ? " · ↓ " + fmtTokens(running.tokens) + " token" : "";
+  return liveLabel(start) + tokens;
 }
-setInterval(() => { const l = $("live"), t = $("live-t"); if (l && t) t.textContent = liveLabel(Number(l.dataset.start)); }, 1000);
+function liveWait(start){
+  const idle = Date.now() / 1000 - (liveActive || start);
+  if (idle < 60) return "";
+  const waiting = [...items.values()].some(i => i.kind === "command" && i.status === "running" && i.created >= start - 1);
+  return waiting ? "在等命令跑完，" + dur(idle) + "没有新输出" : "已经 " + dur(idle) + "没有新动静";
+}
+function paintLive(){
+  const l = $("live"), t = $("live-t"), w = $("live-w");
+  if (!l || !t) return;
+  const start = Number(l.dataset.start);
+  t.textContent = liveText(start);
+  if (w){ const s = liveWait(start); w.textContent = s ? " · " + s : ""; }
+}
+// 工具自己列的任务清单（Codex 的计划、Antigravity 的 plan、Claude 的 TodoWrite）：一张卡片，原地更新
+function taskCard(i){
+  const steps = i.data.tasks.steps || [], done = steps.filter(x => x.status === "completed").length;
+  const now = steps.find(x => x.status === "running") || steps.find(x => x.status === "pending");
+  return h("details", {class: "tasks", "data-id": i.id, open: done < steps.length},
+    h("summary", {}, h("b", {}, "任务清单"), h("span", {}, done + "/" + steps.length),
+      h("span", {class: "cur"}, now ? (now.status === "running" ? "正在：" : "接下来：") + now.text : "全部做完了")),
+    h("ol", {}, ...steps.map(x => h("li", {class: x.status}, h("span", {class: "mk"}, x.status === "completed" ? "✓" : x.status === "running" ? "◉" : "○"),
+      h("span", {}, x.text)))),
+    i.data.tasks.explanation ? h("div", {class: "why"}, i.data.tasks.explanation) : null);
+}
+function liveRow(user){
+  const start = user ? user.created : Date.now() / 1000;
+  return h("div", {class: "live", id: "live", "data-start": String(start)}, h("span", {class: "dot"}),
+    h("span", {id: "live-t"}, liveText(start)), h("span", {id: "live-w", class: "wait"}, (s => s ? " · " + s : "")(liveWait(start))));
+}
+setInterval(paintLive, 1000);
 
 // ---------- 渲染 ----------
 function node(i, showWho = true, side = false){
   if (i.steps){
+    const {title, state} = agentHead(i);
     return h("details",{class:"subagent","data-card":i.id},
-      h("summary",{},"子代理 · " + (i.agent.name || i.agent.id) + " · " + i.steps.length + " 步"),
+      h("summary",{}, h("span", {class:"sa-t"}, title),
+        h("span", {class:"sa-m"}, "子代理 · " + (agentKind(i.agent) ? agentKind(i.agent) + " · " : "") + i.steps.length + " 步" + (state ? " · " + state : ""))),
       ...i.steps.map(step => node(step,false,true)));
   }
+  if (i.kind === "notice" && i.data?.tasks) return taskCard(i);
   if (i.kind === "notice" && i.data?.child_id){
     const state = i.data.task_status;
     return h("button", {class:"task-card " + (state || (i.data.pending ? "pending" : "resolved")),
@@ -2970,7 +3290,8 @@ function node(i, showWho = true, side = false){
     const atts = (i.data && i.data.attachments) || [];
     const url = a => `/api/desk/attachment?path=${encodeURIComponent(a.path)}`;
     return h("div", {class: "row me" + (i.data && i.data.steer ? " steer" : ""), "data-id": i.id}, h("div", {class: "bub"},
-      i.data?.delegated ? h("span", {class:"tag"}, "子任务通知") :
+      i.data?.resumed ? h("span", {class:"tag"}, "重启后续跑") :
+      i.data?.delegated ? h("span", {class:"tag"}, "子任务通知") : i.data?.wake ? h("span", {class:"tag"}, "后台通知") :
         i.data?.peer || i.data?.peer_reply ? peerTag(i.data.peer || i.data.peer_reply, !!i.data.peer) :
         i.data && i.data.steer ? h("span", {class: "tag"}, "插话") : null, i.text,
       atts.length ? h("div", {class: "att"}, ...atts.map(a => a.kind === "image" ? h("img", {src: url(a) + "&t=" + TOKEN, alt: a.name, title: a.name}) : h("a", {href: "#", title: a.path}, "📄 " + a.name))) : null),
@@ -2987,10 +3308,73 @@ function node(i, showWho = true, side = false){
       h("span", {class: "kind"}, d.browser ? "浏览器" : i.kind === "command" ? "命令" : "改文件"), h("span", {class: "cmd", title: label}, label), h("span", {class: "st " + i.status}, st)),
       h("pre", {}, out || "（没有输出）"));
   }
-  if (i.kind === "error") return h("div", {class: "err", "data-id": i.id}, `${NAMES[i.provider] || ""} 出错：${i.text}`);
+  if (i.kind === "error") return h("div", {class: "err", "data-id": i.id}, `${NAMES[i.provider] || ""} 出错：${i.text}`,
+    // 项目文件夹不在了：当场给这个对话换一个
+    i.data?.missing_cwd && cur && !cur.kind && cur.cwd === i.data.missing_cwd
+      ? h("div", {style: "margin-top:8px"}, h("button", {class: "primary", onclick: () => moveProject()}, "换个文件夹…")) : null);
+  if (i.kind === "notice" && i.data?.forked_from) return h("div", {class: "note", "data-id": i.id}, i.text, " · ",
+    h("a", {href: "#", onclick: async e => { e.preventDefault(); try { await openThread(i.data.forked_from.thread); } catch { toast("原对话找不到了"); } }}, "回原对话"));
   return h("div", {class: "note", "data-id": i.id}, i.text);
 }
+// 工具想问你几个问题：和 Claude Code 对话框里一样，给能点选的选项，也可以自己写。
+function questionNode(a){
+  const picked = a.questions.map(() => ({set:new Set(), other:""}));
+  const submit = h("button", {class:"primary", disabled:true}, "提交");
+  const ready = () => { submit.disabled = !a.questions.every((q, n) => picked[n].set.size || picked[n].other.trim()); };
+  const blocks = a.questions.map((q, n) => {
+    const opts = h("div", {class:"q-opts"});
+    const other = h("input", {type:"text", maxlength:"2000", placeholder:q.options.length ? "其他（自己写）" : "写下你的回答", "aria-label":"自己写的回答"});
+    const paint = () => { for (const b of opts.children) b.setAttribute("aria-pressed", String(picked[n].set.has(b.dataset.label))); ready(); };
+    for (const o of q.options) opts.append(h("button", {type:"button", class:"q-opt", "data-label":o.label, "aria-pressed":"false", onclick:() => {
+      const s = picked[n].set;
+      if (q.multiSelect) s.has(o.label) ? s.delete(o.label) : s.add(o.label);
+      else { s.clear(); s.add(o.label); picked[n].other = other.value = ""; }
+      paint();
+    }}, h("b", {}, o.label), o.description ? h("span", {class:"small muted"}, o.description) : null));
+    other.oninput = () => { picked[n].other = other.value; if (!q.multiSelect && other.value.trim()) picked[n].set.clear(); paint(); };
+    return h("div", {class:"q"}, h("div", {class:"q-h"}, q.header ? h("span", {class:"st"}, q.header) : null, q.question,
+      q.multiSelect ? h("span", {class:"small muted"}, "可以多选") : null), opts, other);
+  });
+  const box = h("div", {class:"ask question", "data-ask":a.id});
+  const send = async decision => {
+    const answers = {};
+    if (decision === "accept") a.questions.forEach((q, n) => {
+      answers[q.question] = [...picked[n].set, ...(picked[n].other.trim() ? [picked[n].other.trim()] : [])].join(", ");
+    });
+    const controls = [...box.querySelectorAll("button,input")];
+    controls.forEach(x => x.disabled = true);
+    try { await api("/api/desk/decide", decision === "accept" ? {id:a.id, decision, answers} : {id:a.id, decision}); }
+    catch (err){ toast(err.message); controls.forEach(x => x.disabled = false); ready(); }
+  };
+  submit.onclick = () => send("accept");
+  box.append(h("div", {class:"lab"}, a.data?.subagent ? "想问你 · 来自子代理 " + (a.data.subagent.name || a.data.subagent.id) : "想问你"),
+    h("div", {class:"ttl"}, picon(a.provider), (NAMES[a.provider] || "") + " 有问题要你定"), ...blocks,
+    h("div", {class:"b"}, submit, h("button", {onclick:() => send("decline")}, "跳过，不回答"), h("span", {class:"sp"}),
+      h("button", {class:"ghost", onclick:() => send("cancel")}, "不回答并停下")));
+  return box;
+}
+// 「先出计划」时 Claude 写完计划来等批准：和 Claude Code 对话框里一样把计划摆出来，可以批准，也可以写上想改哪里退回去。
+function planNode(a){
+  const note = h("textarea", {rows:2, maxlength:"4000", placeholder:"想改哪里（可不填）", "aria-label":"想改哪里"});
+  const box = h("div", {class:"ask plan", "data-ask":a.id});
+  const send = async decision => {
+    const feedback = decision === "decline" ? note.value.trim() : "";
+    const controls = [...box.querySelectorAll(".b button,textarea")];
+    controls.forEach(x => x.disabled = true);
+    try { await api("/api/desk/decide", feedback ? {id:a.id, decision, answers:{feedback}} : {id:a.id, decision}); }
+    catch (err){ toast(err.message); controls.forEach(x => x.disabled = false); }
+  };
+  const b = (label, decision, cls) => h("button", {class:cls || "", onclick:() => send(decision)}, label);
+  box.append(h("div", {class:"lab"}, a.data?.subagent ? "等你批准 · 来自子代理 " + (a.data.subagent.name || a.data.subagent.id) : "等你批准"),
+    h("div", {class:"ttl"}, picon(a.provider), "Claude 的计划，等你批准"),
+    h("div", {class:"plan-body md"}, md(a.plan)), note,
+    h("div", {class:"b"}, b("批准，开始做", "accept", "primary"), b("批准，改文件不用再问", "acceptForSession"), b("继续改计划", "decline"),
+      h("span", {class:"sp"}), b("不批准并停下", "cancel", "ghost")));
+  return box;
+}
 function askNode(a){
+  if (Array.isArray(a.questions) && a.questions.length) return questionNode(a);
+  if (typeof a.plan === "string" && a.plan) return planNode(a);
   const b = (label, dec, cls) => h("button", {class: cls || "", onclick: async (e) => { e.target.closest(".b").querySelectorAll("button").forEach(x => x.disabled = true);
     try { await api("/api/desk/decide", {id: a.id, decision: dec}); } catch (err){ toast(err.message); } }}, label);
   return h("div", {class: "ask", "data-ask": a.id}, h("div", {class: "lab"},
@@ -3007,8 +3391,9 @@ const findChanges = new MutationObserver(() => {
   if (!findFrame) findFrame = requestAnimationFrame(() => { findFrame = 0; scanMatches(false); });
 });
 function openFind(){
+  if (missing){ loadAll().then(openFind, e => toast(e.message)); return; }      // 查找要翻全部记录
   if (findBar.hidden){
-    findTop = $("msgs").scrollTop;
+    findTop = $("msgs").scrollHeight - $("msgs").scrollTop;    // 记离底部多远：查找时会把更早的几轮也画出来
     findBar.hidden = false;
     renderAll(true);
     findChanges.observe($("col"), {childList:true, subtree:true, characterData:true});
@@ -3026,7 +3411,7 @@ function closeFind(){
   CSS.highlights.delete("thread-current");
   CSS.highlights.delete("thread-hits");
   renderAll(true);
-  $("msgs").scrollTop = findTop;
+  $("msgs").scrollTop = $("msgs").scrollHeight - findTop;
 }
 function scanMatches(reset){
   const needle = findQuery.value;
@@ -3094,35 +3479,176 @@ document.addEventListener("keydown", e => {
     else selectMatch(matchIndex + (e.shiftKey ? -1 : 1));
   }
 }, true);
+// 新的动作进来要重画时，不能把你手上正在做的事刷掉：
+// 正拖着选一段文字就先不画（选完再补）；你展开或收起过的工具、子代理卡片和里面的每一步照旧；
+// 提问框、计划卡片、确认卡片原样留着（选了的选项、写了一半的意见、输入框里的光标都不动）。
+let renderPending = false, lastView = "";
+// ---------- 跟着最新内容走，还是停在你正看的地方 ----------
+// 以前是每来一批事件前问一次「现在在不在底部」，等处理完再滚到底：处理要花时间，这期间你已经往上翻了，
+// 还是会被拽回最下面；手指还按在屏幕上时去动滚动位置，画面就会回弹。现在记一个「跟着最新」的标记：
+// 你往上翻就不跟了，翻回底部再接着跟；手指按着、还在滑的时候不动滚动位置，整页重画也等你停手。
+let follow = true, lastTop = 0, touching = false, scrolledAt = 0, stickFrame = 0, repaintTimer = 0;
+const userBusy = () => touching || performance.now() - scrolledAt < 160;
+function stickSoon(){
+  if (!follow || stickFrame) return;
+  // 等到下一帧：浏览器会先把这期间你滑动的结果告诉页面，再决定要不要滚到底
+  stickFrame = requestAnimationFrame(() => {
+    stickFrame = 0;
+    const b = $("msgs");
+    if (follow && !touching && b.scrollHeight - b.scrollTop - b.clientHeight > 1) b.scrollTop = b.scrollHeight;
+  });
+}
+// 后台事件要整页重画时用它：你正滑着、按着、选着字，就等你停下来再画
+function repaintSoon(){
+  if (!userBusy() && !selectingIn($("col"))){ clearTimeout(repaintTimer); repaintTimer = 0; renderAll(true); return; }
+  renderPending = true;
+  if (!repaintTimer) repaintTimer = setTimeout(() => { repaintTimer = 0; if (renderPending) repaintSoon(); }, 200);
+}
+// 你正往下翻看的命令输出翻到了哪：滚动时记下来，重画后放回去。
+// 不能在重画时挨个去问每条输出「你滚到哪了」：折叠着的内容每问一次浏览器就要重新排一遍版，
+// 上千条记录的对话在手机上一次重画要十几秒（2026-12-22 真机实测）。
+const outputAt = new Map();
+document.addEventListener("scroll", e => {
+  const pre = e.target, id = pre?.tagName === "PRE" ? pre.parentElement?.dataset?.id : null;
+  if (!id || !pre.closest("#col")) return;
+  if (pre.scrollTop > 0) outputAt.set(id, pre.scrollTop); else outputAt.delete(id);
+}, {capture: true, passive: true});
+function restoreOutputs(root){
+  for (const [id, at] of outputAt){
+    const pre = root?.querySelector(`details[open][data-id="${id}"] > pre`);
+    if (pre) pre.scrollTop = at;
+  }
+}
+function selectingIn(el){
+  const s = getSelection();
+  return !!s && !s.isCollapsed && s.rangeCount > 0 && !!el && el.contains(s.getRangeAt(0).commonAncestorContainer);
+}
+document.addEventListener("selectionchange", () => {
+  if (renderPending && !selectingIn($("col"))){ renderPending = false; renderAll(true); }
+});
+// 空对话：先看清楚在哪个项目里做，点一下就能换
+function emptyThread(){
+  if (!cur || cur.kind) return h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"), "中途可以随时在输入框右下角换工具。");
+  return h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"),
+    h("div", {}, "在 ", h("button", {class: "proj-chip", id: "proj-chip", title: cur.cwd, onclick: () => moveProject()},
+      ICON.folder(), isScratch(cur.cwd) ? "临时文件夹" : base(cur.cwd), " ▾"), " 里做"),
+    h("div", {class: "small muted", style: "margin-top:6px;overflow-wrap:anywhere"}, cur.cwd),
+    h("div", {class: "small muted", style: "margin-top:6px"}, "中途可以随时在输入框右下角换工具。"));
+}
+// ---------- 只画最近的若干轮 ----------
+// 上千条记录的对话整个画出来有两万多个节点：手机上重画一次要好几秒，滑动也跟着卡。
+// 所以只画最近的几轮，往上翻到头（或点顶上那一行）再接着画更早的；查找、跳到引用处时全部画出来。
+const TURNS_FIRST = 8, TURNS_MORE = 10, ITEMS_AT_ONCE = 150;
+// 从第 end 轮往前数，一次画多少轮：最多 limit 轮，条数够 ITEMS_AT_ONCE 就停（有的一轮就有上百条），至少一轮
+function windowStart(turns, end, limit){
+  let from = end, count = 0;
+  while (from > 0 && end - from < limit && (from === end || count < ITEMS_AT_ONCE)) count += turns[--from].items.length + 1;
+  return from;
+}
+// firstShown：画出来的第一轮从哪条记录开始（0 = 全部画了，-1 = 这个对话还没定）。按记录的序号记，
+// 不按「最后几轮」算：后面再来新的一轮时，你正看着的那几轮不会被悄悄收走。
+let shownFor = "", firstShown = -1, hiddenTurns = [];
+// 手机上打开对话时没取回来的更早的记录：missing 条，取回来的从序号 loadedFrom 开始
+let TAIL = window.SBNative ? 200 : 0;
+let missing = 0, loadedFrom = 0, loadingAll = null;
+function loadAll(){
+  if (!missing) return Promise.resolve();
+  const id = cur.id, gen = pollGen;
+  return loadingAll ||= api(`/api/desk/thread?id=${encodeURIComponent(id)}`).then(v => {
+    if (gen !== pollGen || cur?.id !== id || !missing) return;
+    // 只补上原来没有的那些：已经在手上的可能刚被实时消息更新过，比这份还新
+    const older = v.items.filter(i => i.ordinal < loadedFrom && !items.has(i.id));
+    items = new Map([...older, ...items.values()].map(i => [i.id, i]));
+    missing = 0; loadedFrom = 0;
+    renderAll(true);
+  }).finally(() => { loadingAll = null; });
+}
+function turnNodes(t, live, mode, openCards){
+  const out = [];
+  if (t.user) out.push(node(t.user));
+  const p = mode === "zen" ? null : plan(t, live), open = !!p && expanded.has(t.user.id), tk = lastAi(t);
+  if (p && !p.hidden) out.push(foldRow(t.user.id, p, false));
+  let seenAi = false;
+  t.items.forEach((i, k) => {
+    if (p && i.id === p.first) out.push(foldRow(t.user.id, p, open));
+    if (p && !open && !p.keep.has(i.id)) return;
+    const el = node(i, i.kind === "assistant" && !seenAi);
+    if (i.steps && openCards.has(i.id)) el.open = true;
+    else if (i.steps && !findBar.hidden){ el.dataset.findOpen = ""; el.open = true; }
+    out.push(el);
+    if (i.kind === "assistant") seenAi = true;
+    if (!live && k === tk && (i.text || "").trim()) out.push(h("div", {class: "acts"},
+      h("button", {class: "ghost", title: "复制这段回复", "data-copy": i.id, onclick: () => copy(i.text)}, ICON.copy()),
+      cur.kind || i.steps ? null : h("button", {class: "ghost", title: "从这条回答分叉出一个新对话（原对话不动）", "data-fork": i.id, onclick: e => forkFrom(i.id, e.currentTarget)}, ICON.fork())));
+  });
+  if (!live && mode !== "zen"){ const fc = filesCard(t.items.flatMap(i => i.steps || [i]), t.user); if (fc) out.push(fc); }
+  if (live) out.push(liveRow(t.user));
+  return out;
+}
+const turnStart = t => t ? (t.user ?? t.items[0])?.ordinal || 0 : 0;
+function earlierRow(){
+  return h("button", {id: "earlier", class: "earlier", onclick: () => showEarlier()},
+    hiddenTurns.length ? "更早的 " + hiddenTurns.length + " 轮 · 往上翻或点这里接着看" : "更早的 " + missing + " 条记录 · 往上翻或点这里取来");
+}
+// 把更早的几轮接在上面：只添新的，已经画出来的不动，眼前看到的内容位置不变
+function showEarlier(all){
+  const row = $("earlier");
+  if (row && !hiddenTurns.length && missing){      // 手上的都画完了，更早的还在电脑上：取来再接
+    if (!loadingAll){ row.textContent = "正在取更早的记录…"; loadAll().then(() => showEarlier(all), e => { toast(e.message); renderAll(true); }); }
+    return;
+  }
+  if (!row || !hiddenTurns.length) return;
+  const box = $("msgs"), before = box.scrollHeight, at = box.scrollTop;
+  const add = hiddenTurns.splice(all ? 0 : windowStart(hiddenTurns, hiddenTurns.length, TURNS_MORE));
+  firstShown = hiddenTurns.length ? turnStart(add[0]) : 0;
+  const mode = findBar.hidden ? prefs.tools : "line", none = new Set();
+  row.after(...add.flatMap(t => turnNodes(t, false, mode, none)));
+  if (hiddenTurns.length || missing) row.textContent = earlierRow().textContent; else row.remove();
+  box.scrollTop = at + box.scrollHeight - before;
+}
 function renderAll(keepScroll){
-  const box = $("msgs"), stick = !keepScroll || nearBottom(), top = box.scrollTop;
+  if (keepScroll && selectingIn($("col"))){ renderPending = true; updateRunning(); return; }
+  renderPending = false;
+  const box = $("msgs"), stick = !keepScroll || follow, top = box.scrollTop;
+  const col = $("col");
+  const wasOpen = new Map([...col.querySelectorAll("details:not([data-find-open])")]
+    .map(el => [el.dataset.id || el.dataset.card, el.open]).filter(([key]) => key));
+  const view = (findBar.hidden ? prefs.tools : "line") + "|" + (cur?.id || "");
+  const sameView = view === lastView;     // 换了显示方式（比如改成全部展开）或换了对话，就按新的来，不套旧的
+  lastView = view;
+  if (!sameView) outputAt.clear();
+  if (shownFor !== (cur?.id || "")){ shownFor = cur?.id || ""; firstShown = -1; }
+  const restoreOpen = el => {
+    const key = el.dataset.id || el.dataset.card;
+    if (sameView && key && wasOpen.has(key) && el.dataset.findOpen === undefined) el.open = wasOpen.get(key);
+  };
   const list = [...items.values()].sort((a, b) => a.ordinal - b.ordinal), out = [];
   showContext(list);
   const mode = findBar.hidden ? prefs.tools : "line";
   const turns = turnsOf(agentCards(visibleItems(list, running, mode)));
   const openCards = new Set([...$("col").querySelectorAll(".subagent[open]:not([data-find-open])")].map(el => el.dataset.card));
-  turns.forEach((t, n) => {
-    const live = !!running && n === turns.length - 1;
-    if (t.user) out.push(node(t.user));
-    const p = mode === "zen" ? null : plan(t, live), open = !!p && expanded.has(t.user.id), tk = lastAi(t);
-    if (p && !p.hidden) out.push(foldRow(t.user.id, p, false));
-    let seenAi = false;
-    t.items.forEach((i, k) => {
-      if (p && i.id === p.first) out.push(foldRow(t.user.id, p, open));
-      if (p && !open && !p.keep.has(i.id)) return;
-      const el = node(i, i.kind === "assistant" && !seenAi);
-      if (i.steps && openCards.has(i.id)) el.open = true;
-      else if (i.steps && !findBar.hidden){ el.dataset.findOpen = ""; el.open = true; }
-      out.push(el);
-      if (i.kind === "assistant") seenAi = true;
-      if (!live && k === tk && (i.text || "").trim()) out.push(h("div", {class: "acts"}, h("button", {class: "ghost", title: "复制这段回复", "data-copy": i.id, onclick: () => copy(i.text)}, ICON.copy())));
-    });
-    if (!live && mode !== "zen"){ const fc = filesCard(t.items.flatMap(i => i.steps || [i]), t.user); if (fc) out.push(fc); }
-    if (live) out.push(liveRow(t.user));
-  });
+  if (!findBar.hidden) firstShown = 0;
+  let from = firstShown < 0 ? windowStart(turns, turns.length, TURNS_FIRST) : firstShown ? turns.findIndex(t => turnStart(t) >= firstShown) : 0;
+  if (from < 0) from = windowStart(turns, turns.length, TURNS_FIRST);     // 记着的那一轮没了（比如被退回了）
+  hiddenTurns = turns.slice(0, from);
+  firstShown = from || missing ? turnStart(turns[from]) : 0;
+  if (from || missing) out.push(earlierRow());
+  for (let n = from; n < turns.length; n++) out.push(...turnNodes(turns[n], !!running && n === turns.length - 1, mode, openCards));
   const qb = queueBox(); if (qb) out.push(qb);
-  $("col").replaceChildren(...(out.length ? out : [h("div", {class: "empty"}, h("b", {}, "说点什么开始吧"), "中途可以随时在输入框右下角换工具。")]), ...[...approvals.values()].map(askNode));
-  updateRunning(); box.scrollTop = stick ? box.scrollHeight : top;
+  for (const el of out){
+    if (el.tagName === "DETAILS") restoreOpen(el);
+    el.querySelectorAll?.("details").forEach(restoreOpen);
+  }
+  // 等你确认、等你回答的卡片不拆下来重做：别的都换掉，它们留在原处（连焦点都不丢），新来的才新建
+  for (const el of [...col.children]) if (!(el.dataset.ask && approvals.has(el.dataset.ask))) el.remove();
+  const kept = new Set([...col.children].map(el => el.dataset.ask));
+  col.prepend(...(out.length ? out : [emptyThread()]));
+  for (const a of approvals.values()) if (!kept.has(a.id)) col.append(askNode(a));
+  col.classList.remove("switching");
+  restoreOutputs(col);
+  updateRunning();
+  if (stick){ follow = true; box.scrollTop = box.scrollHeight; } else box.scrollTop = top;
+  lastTop = box.scrollTop;
 }
 function queueBox(){
   if (!queue.length) return null;
@@ -3158,37 +3684,48 @@ function firstAiInTurn(i){
   return ![...items.values()].some(x => !x.data?.subagent && x.kind === "assistant" && x.ordinal > start && x.ordinal < i.ordinal);
 }
 function upsert(i){
+  if (missing && i.ordinal < loadedFrom) return;      // 更早的还没取来：取的时候拿到的就是最新的
   const previous = items.get(i.id);
   items.set(i.id, i);
   const filtering = findBar.hidden && !["line","expanded"].includes(prefs.tools);
   // 不可见的命令也会连续报输出。留在 items 里供查找用，无需反复重排整段历史。
+  if (firstShown > 0 && i.ordinal < firstShown) return;     // 在还没画出来的更早那几轮里：翻到时按最新的数据画
   if (filtering && hideTool(i, prefs.tools)){
-    if (previous && !hideTool(previous, prefs.tools)) renderAll(true);
+    if (previous && !hideTool(previous, prefs.tools)) repaintSoon();
     return;
   }
   if (i.data?.new_session || (filtering && prefs.tools === "zen")){
-    renderAll(true);
+    repaintSoon();
     return;
   }
   if ((i.data?.subagent || previous?.data?.subagent) &&
       (previous?.data?.subagent?.id !== i.data?.subagent?.id || previous?.provider !== i.provider)){
-    renderAll(true);
+    repaintSoon();
     return;
   }
-  const old = $("col").querySelector(`[data-id="${i.id}"]`); const n = node(i, !i.data?.subagent && i.kind === "assistant" && firstAiInTurn(i), !!i.data?.subagent);
-  const wasOpen = old && old.tagName === "DETAILS" && old.open; if (wasOpen) n.open = true;
+  const old = $("col").querySelector(`[data-id="${i.id}"]`);
+  if (old && selectingIn(old)){ renderPending = true; return; }     // 正选着这一条里的字：选完再换
+  const n = node(i, !i.data?.subagent && i.kind === "assistant" && firstAiInTurn(i), !!i.data?.subagent);
+  if (old && old.tagName === "DETAILS" && n.tagName === "DETAILS") n.open = old.open;    // 你展开或收起过的照旧
   if (old) old.replaceWith(n); else { $("col").querySelector(".empty")?.remove(); $("col").insertBefore(n, $("col").querySelector("#live, [data-ask]")); }
+  if (outputAt.has(i.id)) restoreOutputs(n.parentElement);      // 正往下翻看的输出不跳回开头
 }
 const dirty = new Set(); let raf = 0;   // 流式文字：一帧最多重排一次
 function paintLater(id){
   dirty.add(id);
   if (!raf) raf = requestAnimationFrame(() => { raf = 0;
-    for (const x of dirty){ const i = items.get(x), b = $("col").querySelector(`[data-id="${x}"] .bub`); if (i && b) b.replaceChildren(md(i.text)); }
+    for (const x of dirty){
+      const i = items.get(x), b = $("col").querySelector(`[data-id="${x}"] .bub`);
+      if (i && b && selectingIn(b)) renderPending = true;     // 正选着这段还在出的回答里的字：先不动它
+      else if (i && b) b.replaceChildren(md(i.text));
+    }
     dirty.clear(); });
 }
+let background = [];   // 这个对话后台还在跑的活（没有一轮在跑时，停止按钮停的是它们）
 function updateStop(){
   const children = threads.find(t => t.id === cur?.id)?.children;
-  $("stop").hidden = !running && !children?.some(c => c.running && c.kind === "delegate");
+  $("stop").hidden = !running && !background.length && !children?.some(c => c.running && c.kind === "delegate");
+  $("stop").title = !running && background.length ? "停掉后台还在跑的：" + background.join("；") : "停下";
 }
 function updateRunning(){
   updateStop();
@@ -3197,11 +3734,13 @@ function updateRunning(){
   if (running){
     const same = running.provider === sel.provider, def = prefs.follow;
     $("hint").textContent = !same ? `${NAMES[running.provider] || ""} 正在处理… 换了工具的消息会排队，等这一轮做完再发`
+      : window.sbMobile ? `${NAMES[running.provider] || ""} 正在处理… 再发的消息会${def === "steer" ? "插进这一轮" : "排队"}`
       : `${NAMES[running.provider] || ""} 正在处理… ${sendKeys()[0]} ${def === "steer" ? "插话" : "排队"} · ${sendKeys()[1]} ${def === "steer" ? "排队" : "插话"}`;
     $("send").title = same && def === "steer" ? "插进这一轮" : "排队";
   } else {
     const key = shortcut("background");
     $("hint").textContent = p && p.available === false ? p.why :
+      background.length ? `后台还有 ${background.length} 个活在跑，照常可以发消息；要停掉它们点红色的停止` :
       newDraft() && key ? keyLabel(key) + " 发送后再开新草稿" : "";
     $("send").title = "发送";
   }
@@ -3235,7 +3774,7 @@ async function poll(gen){
       if (pollController === controller) pollController = null;
     }
     if (gen !== pollGen) return;
-    const stick = nearBottom();
+    if (r.events.length) liveActive = Date.now() / 1000;      // 有任何新东西进来，就是还有动静
     for (const e of r.events){
       seq = Math.max(seq, e.seq);
       const d = e.data;
@@ -3265,8 +3804,16 @@ async function poll(gen){
         const old = $("qbox"), nb = queueBox();
         if (old) old.replaceWith(nb || ""); else if (nb) $("col").insertBefore(nb, $("col").querySelector("[data-ask]"));
       }
+      else if (e.type === "background"){ background = d.tasks || []; updateRunning(); }
+      else if (e.type === "progress"){ if (running) running.tokens = d.tokens; paintLive(); }
       else if (e.type === "approval"){ approvals.set(d.id, d); $("col").append(askNode(d)); loadThreads(); }
       else if (e.type === "approval_done"){ approvals.delete(d.id); $("col").querySelector(`[data-ask="${d.id}"]`)?.remove(); loadThreads(); }
+      else if (e.type === "mode"){
+        // 计划批准后工具自己已经不在计划模式：这个对话的权限档跟着走。只动这个对话，不改长期记住的那一档
+        cur.mode = d.mode;
+        if (sel.provider === cur.provider) setSelection(sel.provider, sel.model, d.mode);
+      }
+      else if (e.type === "suggestion"){ if (!running && !suggestion && !input.value) suggestNext(); }
       else if (e.type === "notice") $("col").insertBefore(h("div", {class: "note"}, d.text), $("col").querySelector("#live, [data-ask]"));
       else if (e.type === "turn"){
         running = d.state === "started" ? {provider: d.provider} : null;
@@ -3276,7 +3823,7 @@ async function poll(gen){
           refreshRepo();
           if (!panel.hidden && pane.kind === "turn") loadPanel({kind:"turn"});
         }
-        markSeen(); loadThreads(); renderAll(true);
+        markSeen(); loadThreads(); repaintSoon();
       }
     }
     if (r.events.some(e => e.type === "children")){
@@ -3286,7 +3833,7 @@ async function poll(gen){
     if (!r.events.length) seq = Math.max(seq, r.seq);
     running = r.running ? (running || {provider: sel.provider}) : (r.events.some(e => e.type === "turn") ? running : null);
     updateRunning();
-    if (stick) $("msgs").scrollTop = $("msgs").scrollHeight;
+    stickSoon();
   }
 }
 
@@ -3364,41 +3911,44 @@ function askRewind(item){
     });
   }
 }
-const originalPlaceholder = () => "要做什么？可以拖文件进来、粘贴截图；" +
+const originalPlaceholder = () => window.sbMobile ? "要做什么？点回形针可以加图片和文件" : "要做什么？可以拖文件进来、粘贴截图；" +
   (prefs.sendKey === "ctrl" ? "Ctrl+Enter 发送，Enter 换行" : "Enter 发送，Shift+Enter 换行");
 let suggestion = "", suggestionTimer, suggestionVersion = 0, suggestionsOn = true;
-function hideSuggestion(){
+let heldSuggestion = null;   // 打字时先收起来的那句提示：删回空（这一轮没变）就放回去
+function hideSuggestion(keep = false){
   clearTimeout(suggestionTimer);
   suggestionVersion++;
+  if (!keep) heldSuggestion = null;
   suggestion = "";
   input.placeholder = originalPlaceholder();
   input.removeAttribute("data-suggestion");
 }
+const suggestionFits = () => suggestionsOn && !input.value && !pending.length && !quotes.length && !reviews.length &&
+  !running && !queue.length && !sending.has(cur?.id);
+function showSuggestion(text){
+  suggestion = input.placeholder = text;
+  input.dataset.suggestion = "yes";
+}
+// 一轮做完时问一次；建议晚到时电脑会推一个 suggestion 事件，再问一次（不再隔几秒反复去问）
 function suggestNext(){
   hideSuggestion();
   const thread = cur.id, version = suggestionVersion;
   const latest = [...items.values()].reverse().find(i => i.kind === "user" && !i.data?.subagent);
   if (!latest || latest.provider !== sel.provider || !["claude","codex"].includes(sel.provider)) return;
   if (latest.data?.turn?.state && latest.data.turn.state !== "done") return;
-  const eligible = () => version === suggestionVersion && cur?.id === thread && suggestionsOn &&
-    !input.value && !pending.length && !quotes.length && !reviews.length && !running && !queue.length;
-  const justFinished = !latest.data?.turn?.ended || Date.now() / 1000 - latest.data.turn.ended < 20;
-  const delays = sel.provider === "codex" && justFinished ? [500,1000,2000,3000,4000,5000] : [];
-  async function sample(){
+  const eligible = () => version === suggestionVersion && cur?.id === thread && suggestionFits();
+  (async () => {
     if (!eligible()) return;
     try {
       const r = await api("/api/desk/suggestion?thread=" + encodeURIComponent(thread));
-      if (!eligible()) return;
-      if (r.suggestion){
-        suggestion = input.placeholder = r.suggestion;
-        input.dataset.suggestion = "yes";
-      } else if (delays.length) suggestionTimer = setTimeout(sample,delays.shift());
+      if (eligible() && r.suggestion) showSuggestion(r.suggestion);
     } catch {} // 建议拿不到时仍可正常输入
-  }
-  sample();
+  })();
 }
 function textChanged(){
-  hideSuggestion();
+  if (suggestion) heldSuggestion = {thread: cur?.id, text: suggestion};
+  hideSuggestion(true);
+  if (!input.value && heldSuggestion && heldSuggestion.thread === cur?.id && suggestionFits()) showSuggestion(heldSuggestion.text);
   grow(); $("m-stash").hidden = true;
   if (!cur) return;
   drafts.get(cur.id).text = input.value; saveText(cur.id);
@@ -3642,7 +4192,17 @@ document.addEventListener("mouseup", e => {
   };
 });
 document.addEventListener("selectionchange", () => { if (getSelection().isCollapsed) cite.hidden = true; });
-$("msgs").addEventListener("scroll", () => { cite.hidden = true; });
+$("msgs").addEventListener("scroll", () => {
+  const b = $("msgs");
+  if (nearBottom()) follow = true; else if (b.scrollTop < lastTop - 1) follow = false;
+  lastTop = b.scrollTop; scrolledAt = performance.now();
+  if (!cite.hidden) cite.hidden = true;
+  if ((hiddenTurns.length || missing) && b.scrollTop < 900) showEarlier();      // 快翻到头了：把更早的几轮接上
+}, {passive: true});
+for (const type of ["touchstart", "touchend", "touchcancel"]) $("msgs").addEventListener(type, e => {
+  touching = type === "touchstart" || e.touches.length > 0;
+  if (!touching){ scrolledAt = performance.now(); stickSoon(); }
+}, {passive: true});
 async function jumpToQuote(q){
   if (q.thread !== cur?.id){
     try { await openThread(q.thread); } catch { return toast("找不到原来的对话"); }
@@ -3650,9 +4210,10 @@ async function jumpToQuote(q){
   }
   if (q.side){ setPanel(true, {kind:"side", id:q.side, focus:q.id}); return; }
   const find = () => $("col").querySelector(`[data-id="${CSS.escape(q.id)}"] .row.ai .bub`);
+  if (!find() && missing) await loadAll();
   if (!find()){   // 引用的过程说明可能已经收起来了
     const turn = turnsOf([...items.values()].sort((a,b) => a.ordinal - b.ordinal)).find(t => t.items.some(i => i.id === q.id));
-    if (turn?.user){ expanded.add(turn.user.id); renderAll(true); }
+    if (turn?.user){ expanded.add(turn.user.id); firstShown = 0; renderAll(true); }
   }
   const b = find();
   if (!b) return toast("找不到原来的回复");
@@ -3857,7 +4418,8 @@ input.addEventListener("keydown", e => {
   inlinePaste = e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "v";
   if (e.key === "ArrowUp" || e.key === "ArrowDown") return recallPrompt(e);
   if (e.key !== "Enter" || e.altKey || e.keyCode === 229) return;
-  const ctrl = e.ctrlKey || e.metaKey, needsCtrl = prefs.sendKey === "ctrl";
+  // 手机键盘没有 Shift+回车：回车只换行，用按钮发送。
+  const ctrl = e.ctrlKey || e.metaKey, needsCtrl = prefs.sendKey === "ctrl" || !!window.sbMobile;
   if (ctrl && e.shiftKey && !(needsCtrl && running && (composeText() || pending.length))){
     e.preventDefault(); if (cur && queue[0]) api("/api/desk/queue_now", {thread: cur.id, id: queue[0].id}).catch(err => toast(err.message)); return;
   }
@@ -3878,35 +4440,134 @@ async function fillRecent(box, input){
   const r = await recentProjects();
   box.replaceChildren(...(r.length ? [h("div", {class: "muted"}, "最近的项目：")] : []), ...r.slice(0, 30).map(p => h("div", {}, h("a", {href: "#", onclick: (e) => { e.preventDefault(); input.value = p; }}, p))));
 }
-async function pickInto(input){ toast("请在弹出的窗口里选择文件夹…"); try { const r = await api("/api/pick", {}); if (r.path) input.value = r.path; } catch (e){ toast(e.message); } }
-let newGroup;
-function newDialog(cwd,group){
-  newGroup = group;
-  $("d-new").querySelector("h3").textContent = group ? "新对话 · " + group.name : "新对话";
-  $("n-cwd").value = cwd || ""; $("n-title").value = "";
-  $("d-new").showModal(); fillRecent($("n-recent"), $("n-cwd"));
-}
-$("new").onclick = () => newDialog(cur?.cwd);
-$("n-pick").onclick = () => pickInto($("n-cwd"));
-$("n-no").onclick = () => $("d-new").close();
-$("n-yes").onclick = async () => {
+async function pickInto(input){
   try {
-    // 新对话沿用你上次调过的工具、模型、权限（含完全放开，用户 2026-12-20 定的）和思考等级；对方已不支持的那项退回默认
-    let last = {};
-    try { last = JSON.parse(localStorage.getItem("sb-desk-last") || "{}") || {}; } catch {}
-    const p = (P[last.provider]?.available && last.provider) || (P[sel.provider]?.available && sel.provider) || Object.values(P).find(x => x.available)?.id || "claude";
-    const same = p === last.provider, models = P[p]?.models || [];
-    // 上次用的这家用不了、换了一家时，用那家在工具接入页设的默认模型和思考等级
-    const def = P[p]?.defaults || {};
-    const model = same && models.some(m => m.id === last.model) ? last.model : (models.some(m => m.id === def.model) ? def.model : "");
-    const mode = same && (P[p]?.tiers || []).some(m => m.id === last.mode && m.supported) ? last.mode : "default";
-    const levels = models.find(m => model ? m.id === model : m.default)?.efforts || [];
-    const effort = same && levels.includes(last.effort) ? last.effort : (levels.includes(def.effort) ? def.effort : "");
-    const r = await api("/api/desk/create", {cwd: $("n-cwd").value, title: $("n-title").value, provider: p, group_id:newGroup?.id,
-                                             model, mode, effort});
-    $("d-new").close(); await openThread(r.thread.id); input.focus();
+    // 桌面版和 Antigravity 一样由程序窗口弹系统自带的选择文件夹窗口，里面能新建文件夹；网页版由后台弹
+    if (window.sbDesktop?.pickFolder){ const path = await sbDesktop.pickFolder(input.value.trim()); if (path) input.value = path; return; }
+    toast("请在弹出的窗口里选择文件夹…");
+    const r = await api("/api/pick", {}); if (r.path) input.value = r.path;
   } catch (e){ toast(e.message); }
+}
+// ---------- 项目：新对话放在哪、换项目文件夹（照 T3 Code：新对话直接在当前项目里开；要换再选） ----------
+// 新建项目放在哪：上次用过的；没有就用当前项目所在的那一层
+const PARENT_KEY = "sb-desk-project-parent";
+function parentOf(path){ const up = (path || "").replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, ""); return /^[A-Za-z]:/.test(up) ? (up.length === 2 ? up + "\\" : up) : ""; }
+// 临时文件夹是同桥自己建的：数据目录下的 scratch\<日期>-<时间>（见 Desk.scratch）
+const isScratch = p => /[\\/]scratch[\\/]\d{8}-\d{6}(?:-\d+)?[\\/]?$/i.test(p || "");
+// 最近用过的项目：按对话最近的动静排，再接上三家记录里出现过的；临时文件夹不算项目
+// 新建的、自己挑过的文件夹也记着（还没有对话用它时也在「最近」里）
+const PICKED_KEY = "sb-desk-projects-picked";
+function rememberProject(path){
+  try {
+    const old = JSON.parse(localStorage.getItem(PICKED_KEY) || "[]").filter(p => p !== path);
+    localStorage.setItem(PICKED_KEY, JSON.stringify([path, ...old].slice(0, 20)));
+  } catch {}
+}
+function pickedProjects(){ try { return JSON.parse(localStorage.getItem(PICKED_KEY) || "[]"); } catch { return []; } }
+async function projectList(){
+  const order = new Map();
+  for (const t of [...threads].sort((a, b) => (b.updated || 0) - (a.updated || 0))) if (t.cwd && !order.has(t.cwd)) order.set(t.cwd, t.updated || 0);
+  for (const p of [...pickedProjects(), ...await recentProjects()]) if (p && !order.has(p)) order.set(p, 0);
+  return [...order.keys()].filter(p => !isScratch(p)).map(path => ({path, name: base(path)}));
+}
+let projResolve = null, projCurrent = "";
+function chooseProject({title, current} = {}){
+  return new Promise(resolve => {
+    projResolve = resolve; projCurrent = current || "";
+    $("pj-title").textContent = title || "在哪个项目里做？";
+    $("pj-q").value = ""; $("pj-path").value = ""; $("pj-name").value = ""; $("pj-make").hidden = true;
+    $("pj-pick").hidden = $("pj-parent-pick").hidden = !!window.sbMobile;    // 手机上：选择窗口会弹在电脑屏幕上，不给
+    $("pj-parent").value = localStorage.getItem(PARENT_KEY) || parentOf(current || cur?.cwd || "");
+    $("d-proj").showModal();
+    paintProjects();
+    // 弹窗会自动把光标放进第一个输入框：手机上那样会弹出键盘挡住列表，先不给光标
+    if (window.sbMobile) document.activeElement?.blur(); else $("pj-q").focus();
+  });
+}
+function finishProject(path){
+  const done = projResolve; projResolve = null;
+  if (path && !isScratch(path)) rememberProject(path);
+  if ($("d-proj").open) $("d-proj").close();
+  done?.(path || null);
+}
+$("d-proj").addEventListener("close", () => finishProject(null));
+async function paintProjects(){
+  const q = $("pj-q").value.trim().toLowerCase(), list = await projectList();
+  const rows = list.filter(p => !q || p.path.toLowerCase().includes(q)).slice(0, 60);
+  $("pj-list").replaceChildren(...(rows.length ? rows.map(p => h("button", {class: "pj-row", title: p.path, onclick: () => finishProject(p.path)},
+      h("b", {}, p.name, p.path === projCurrent ? h("span", {class: "now"}, "现在用的") : null), h("small", {}, p.path)))
+    : [h("div", {class: "pj-empty"}, q ? "没有找到，可以新建一个，或者在下面直接填路径" : "还没有用过的项目：选一个文件夹，或者新建一个")]));
+}
+$("pj-q").oninput = paintProjects;
+$("pj-q").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); $("pj-list").querySelector(".pj-row")?.click(); } };
+$("pj-no").onclick = () => finishProject(null);
+$("pj-pick").onclick = async () => {
+  const box = h("input", {value: projCurrent || cur?.cwd || ""});
+  await pickInto(box);
+  if (box.value && box.value !== (projCurrent || cur?.cwd || "")) finishProject(box.value);
 };
+$("pj-new").onclick = () => { $("pj-make").hidden = !$("pj-make").hidden; if (!$("pj-make").hidden) $("pj-name").focus(); };
+$("pj-parent-pick").onclick = () => pickInto($("pj-parent"));
+async function makeProject(){
+  const go = $("pj-make-go"), parent = $("pj-parent").value.trim(), name = $("pj-name").value.trim();
+  go.disabled = true;
+  try {
+    const r = await api("/api/desk/new_project", {parent, name});
+    localStorage.setItem(PARENT_KEY, parent);
+    recent = null;
+    if (r.note) toast(r.note); else toast("新建好了：" + r.path);
+    finishProject(r.path);
+  } catch (e){ toast(e.message); }
+  finally { go.disabled = false; }
+}
+$("pj-make-go").onclick = makeProject;
+$("pj-name").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); makeProject(); } };
+$("pj-scratch").onclick = async () => { try { finishProject((await api("/api/desk/scratch", {})).path); } catch (e){ toast(e.message); } };
+$("pj-path-go").onclick = () => { const v = $("pj-path").value.trim(); if (v) finishProject(v); else toast("先填一个文件夹路径"); };
+$("pj-path").onkeydown = e => { if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); $("pj-path-go").click(); } };
+
+// 新对话：直接在当前项目里开（没有当前项目就用最近的；一个都没有才问），想换项目在空对话里点项目名
+async function newConversation(cwd, group){
+  let path = cwd || cur?.cwd;
+  if (isScratch(path)){ try { path = (await api("/api/desk/scratch", {})).path; } catch (e){ return toast(e.message); } }
+  // 只自动用同桥里用过、或自己挑过的项目；三家记录里扫到的那些只列出来让你选，不替你挑
+  path ||= [...threads].filter(t => t.cwd && !isScratch(t.cwd)).sort((a, b) => (b.updated || 0) - (a.updated || 0))[0]?.cwd
+    || pickedProjects()[0];
+  if (!path) path = await chooseProject({title: "新对话放在哪个项目里？"});
+  if (!path) return;
+  try { await startThread(path, group); } catch (e){ toast(e.message); }
+}
+async function startThread(cwd, group){
+  // 新对话沿用你上次调过的工具、模型、权限（含完全放开，用户 2026-12-20 定的）和思考等级；对方已不支持的那项退回默认
+  let last = {};
+  try { last = JSON.parse(localStorage.getItem("sb-desk-last") || "{}") || {}; } catch {}
+  const p = (P[last.provider]?.available && last.provider) || (P[sel.provider]?.available && sel.provider) || Object.values(P).find(x => x.available)?.id || "claude";
+  const same = p === last.provider, models = P[p]?.models || [];
+  // 上次用的这家用不了、换了一家时，用那家在工具接入页设的默认模型和思考等级
+  const def = P[p]?.defaults || {};
+  const model = same && models.some(m => m.id === last.model) ? last.model : (models.some(m => m.id === def.model) ? def.model : "");
+  const tierOk = id => id === "default" || (P[p]?.tiers || []).some(m => m.id === id && m.supported);
+  const mode = prefs.mode ? (tierOk(prefs.mode) ? prefs.mode : tierOk("ask") ? "ask" : "default")
+    : same && tierOk(last.mode) ? last.mode : "default";
+  const levels = models.find(m => model ? m.id === model : m.default)?.efforts || [];
+  const effort = same && levels.includes(last.effort) ? last.effort : (levels.includes(def.effort) ? def.effort : "");
+  const r = await api("/api/desk/create", {cwd, title: "", provider: p, group_id: group?.id, model, mode, effort});
+  await openThread(r.thread.id); input.focus();
+}
+// 换项目文件夹：空对话里就是选项目；有内容的对话先说清楚会怎样
+async function moveProject(){
+  if (!cur || cur.kind) return;
+  if (running) return toast("这一轮做完再换");
+  const empty = !items.size, id = cur.id;
+  const to = await chooseProject({title: empty ? "在哪个项目里做？" : "给这个对话换一个文件夹", current: cur.cwd});
+  if (!to || cur?.id !== id || to === cur.cwd) return;
+  if (!empty && !await confirmAction("换到「" + base(to) + "」？",
+      h("div", {}, "之后的消息在 ", h("code", {}, to), " 里做，之前的对话会交给工具接着看。原来文件夹里的文件不动。"), "换过去")) return;
+  try { await api("/api/desk/move", {thread: id, cwd: to}); recent = null; loadThreads(); if (cur?.id === id) await openThread(id, true); }
+  catch (e){ toast(e.message); }
+}
+$("t-proj").onclick = () => { if (cur && !cur.kind) moveProject(); };
+$("new").onclick = () => newConversation();
 $("imp").onclick = async () => { $("i-cwd").value = cur?.cwd || ""; $("i-list").replaceChildren(); $("d-imp").showModal(); fillRecent($("i-recent"), $("i-cwd")); };
 $("i-pick").onclick = () => pickInto($("i-cwd"));
 $("i-no").onclick = () => $("d-imp").close();
@@ -3926,22 +4587,43 @@ setInterval(() => {
     loadThreads().catch(() => {});
 }, 5000);
 setInterval(() => { if (threads.length) renderList(); }, 60000);   // 「几分钟前」随时间更新
+// 安卓版同桥打开时先挡着一个等待画面：页面有了这个标记，就会在画出对话列表后叫 SBNative.ready() 让它收起
+window.SB_SAYS_READY = true;
+const pageReady = () => { try { window.SBNative?.ready?.(); } catch {} };
 (async () => {
-  try {
-    prefs = await deskPost("preferences");
-    applyTheme();
-    input.placeholder = originalPlaceholder();
-    suggestionsOn = (await api("/api/desk/suggestions_enabled")).on;
-  } catch (e){ toast(e.message); }
-  try {
-    const r = await api("/api/desk/providers");
+  // 这几样互不依赖，一起要：原来一个接一个，手机上每个都要经中转来回一趟（2026-12-22 模拟手机网速量过）
+  const settings = (async () => {
+    try {
+      prefs = await deskPost("preferences");
+      if (!prefs.mode){   // 以前只记在这个页面里的「上次选的权限」：接过来，成为长期设置
+        let last = {};
+        try { last = JSON.parse(localStorage.getItem("sb-desk-last") || "{}") || {}; } catch {}
+        if (["ask","edits","auto","full"].includes(last.mode)) await keepMode(last.mode);
+      }
+      applyTheme();
+      input.placeholder = originalPlaceholder();
+    } catch (e){ toast(e.message); }
+  })();
+  const flags = api("/api/desk/suggestions_enabled").then(r => { suggestionsOn = r.on; }, e => toast(e.message));
+  const tools = api("/api/desk/providers").then(r => {
     hasEditor = r.has_editor;
     P = Object.fromEntries(r.providers.map(p => [p.id, p]));
-  } catch (e){ toast(e.message); }
-  await loadThreads();
+  }, e => toast(e.message));
+  const list = loadThreads().catch(e => { toast(e.message); if (!sidebar) $("list").replaceChildren(hint("对话列表没取到：" + e.message)); });
   const want = new URLSearchParams(location.search).get("thread");
-  if (want) await openThread(want); else if (threads[0]) await openThread(threads[0].id);
+  if (phone.matches && !want && !pageFromHash()){
+    // 手机上先看对话列表：列表一到就露出来，不再先把第一个对话取过来（最后 200 条也有好几百 KB，原来列表要等它）
+    await list;
+    document.body.classList.add("nav");
+    pageReady();
+    await Promise.all([settings, flags, tools]);
+    return;
+  }
+  await Promise.all([settings, flags, tools, list]);
+  if (want) await openThread(want).catch(e => toast(e.message)); else if (threads[0]) await openThread(threads[0].id).catch(e => toast(e.message));
   showPage(pageFromHash());
+  if (phone.matches && !want && !page) document.body.classList.add("nav");
+  pageReady();
 })();
 </script>
 </body>

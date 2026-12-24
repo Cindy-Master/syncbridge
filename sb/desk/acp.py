@@ -15,7 +15,8 @@ import uuid
 from pathlib import Path
 
 from . import handoff, tool_prefs
-from .providers import _LABELS, _RpcAdapter, _RpcError, _servers, _tier_rows, _tokens, command_rows, normalize_mode
+from .providers import (_LABELS, _RpcAdapter, _RpcError, _guess_tokens, _report, _servers, _tier_rows, _tokens,
+                        command_rows, normalize_mode, task_list)
 
 _MISSING = "没装 Antigravity 命令行版 agy"
 _LOGIN = "Antigravity 命令行还没登录：在终端运行 agy login"
@@ -201,6 +202,11 @@ def _launch(call):
 
 
 class _Turn:
+    # 同一套 ACP 记账也给 DeepSeek Harness 用：它的工具名、子代理和称呼不一样，由子类换掉这三样。
+    tool_info = staticmethod(_tool_info)
+    launch = staticmethod(_launch)
+    label = "Antigravity"
+
     def __init__(self, rpc, sid, thread_id, sink, tier):
         self.rpc, self.sid, self.thread_id, self.sink = rpc, sid, thread_id, sink
         self.tier = tier
@@ -212,6 +218,7 @@ class _Turn:
         self.segment = 0
         self.text = []
         self.compacted = False
+        self.flowed = 0.0      # 这一轮流过来的（ACP 不报输出 token，按字估）
         self.steers = []       # 插进这一轮的消息，各自在 agy 那边回完时置位
         self.closing = False   # 这一轮已收尾：再插话就照常排队
 
@@ -234,8 +241,17 @@ class _Turn:
             self.sink.usage = _tokens(used=update.get("used"), window=update.get("size"))
         elif event == "compaction_update" and update.get("status") == "completed":
             self.compacted = True
+        elif event == "plan":       # ACP 的任务清单：每次都是整张（Antigravity、DeepSeek Harness）
+            task_list(self.sink, "plan", [{"text": e.get("content"), "status": {"completed": "completed", "in_progress": "running"}.get(e.get("status"), "pending")}
+                                          for e in update.get("entries") or [] if isinstance(e, dict)])
+        elif event == "agent_thought_chunk":      # 在想：不显示，但算进「这一轮收到了多少」
+            self.flowed += _guess_tokens((update.get("content") or {}).get("text") or "")
+            _report(self.sink, self.flowed)
         elif event == "agent_message_chunk":
             block = update.get("content") or {}
+            if block.get("text"):
+                self.flowed += _guess_tokens(block["text"])
+                _report(self.sink, self.flowed)
             if block.get("type") == "text" and block.get("text"):
                 self.text.append(block["text"])
                 self.sink.text_delta(f"text-{self.segment}", block["text"])
@@ -245,7 +261,15 @@ class _Turn:
             # 后续消息可能只有状态，没有工具名、路径或命令。
             call = self.tools.setdefault(key, {})
             call.update({k: v for k, v in update.items() if v is not None})
-            edit, paths, command = _tool_info(call)
+            steps = (call.get("rawInput") or {}).get("steps") if isinstance(call.get("rawInput"), dict) else None
+            if str(call.get("title") or "").endswith("update_steps") and isinstance(steps, list):
+                # Antigravity 的任务清单是一个工具（update_steps，每次带整张步骤表；2026-12-22 实测），
+                # 以前在对话里只显示成一行空的「Run update_steps」。画成清单卡片，不再当成命令
+                task_list(self.sink, "plan", [{"text": x.get("title"), "status": {"done": "completed", "completed": "completed",
+                                                                                   "in_progress": "running"}.get(x.get("status"), "pending")}
+                                              for x in steps if isinstance(x, dict)])
+                return
+            edit, paths, command = self.tool_info(call)
             if edit:
                 call["kind"] = "edit"
                 paths = list(dict.fromkeys(call.get("paths", []) + paths))
@@ -268,7 +292,7 @@ class _Turn:
             data["output"] = call.get("output", "")
             if status == "error" and (call.get("_meta") or {}).get("is_mcp_tool_call"):
                 data["output"] = "MCP 服务调用失败"
-            agent = call.get("subagent") or _launch(call)
+            agent = call.get("subagent") or self.launch(call)
             if agent:
                 call["subagent"] = data["subagent"] = agent
             self.sink.item("tool-" + key, kind, text, data, status)
@@ -276,12 +300,12 @@ class _Turn:
     def permission(self, rid, params):
         info = params.get("toolCall") or {}
         call = {**self.tools.get(info.get("toolCallId"), {}), **{k: v for k, v in info.items() if v is not None}}
-        edit, paths, command = _tool_info(call)
+        edit, paths, command = self.tool_info(call)
         paths = paths or call.get("paths", [])
-        title = call.get("title") or "Antigravity 要调用工具"
+        title = call.get("title") or f"{self.label} 要调用工具"
         req = {"tool": "改文件" if edit else ("命令" if command else "工具"), "title": title,
                "detail": command or "、".join(paths) or title, "reason": ""}
-        agent = _launch(call) or call.get("subagent")
+        agent = self.launch(call) or call.get("subagent")
         if agent:
             self.tools.setdefault(call["toolCallId"], {})["subagent"] = agent
             req["data"] = {"subagent": agent}

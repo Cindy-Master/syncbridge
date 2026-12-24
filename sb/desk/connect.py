@@ -1,4 +1,4 @@
-"""工具接入：Claude Code、Codex、Antigravity 装没装、登没登录，打开各家自己的登录窗口，或者退出登录。
+"""工具接入：Claude Code、Codex、Antigravity、DeepSeek Harness 装没装、登没登录，打开各家自己的登录窗口，或者退出登录。
 
 只跑各家自带的命令（查版本、查登录状态、登录、退出登录），不改它们的设置文件。
 同桥自己的设置（停用、程序位置、默认模型和思考等级）在 tool_prefs 里。
@@ -15,7 +15,7 @@ from pathlib import Path
 _HIDE = 0x08000000 if os.name == "nt" else 0          # 查询时不弹黑窗口
 _NEW_CONSOLE = 0x00000010 if os.name == "nt" else 0   # 登录时开一个新的命令窗口，让用户照提示操作
 
-LABELS = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
+LABELS = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "dsh": "DeepSeek Harness"}
 INSTALL = {
     "claude": {"note": "同桥用的是 Claude 的 Python SDK，里面自带 Claude Code，不用另外装。在终端里运行：",
                "command": "python -m pip install --user claude-agent-sdk",
@@ -26,7 +26,15 @@ INSTALL = {
     "antigravity": {"note": "同桥用的是 Antigravity 命令行版 agy（不需要开着桌面版）。在 PowerShell 里运行：",
                     "command": "irm https://antigravity.google/cli/install.ps1 | iex",
                     "url": "https://antigravity.google/docs"},
+    "dsh": {"note": "DeepSeek Harness 要 Node.js 24.22.3 以上（或 26.13.1 以上）。装好 Node.js 后在终端里运行：",
+            "command": "npm install -g @deepseek-ai/dsh",
+            "url": "https://github.com/deepseek-ai/deepseek-harness"},
 }
+# dsh 没有登录这一步：模型和密钥写在它自己的配置里（DeepSeek 官方 API 密钥，或者自定义的模型网关）
+_NO_LOGIN = {"dsh": "DeepSeek Harness 没有登录这一步：模型和密钥在它自己的配置里，点「打开配置文件夹」去改"}
+_DSH_CONFIG = ("同桥用的是 dsh 的 acp 配置。写在 dsh 家目录的 cordis.patch.yml（所有配置共用）"
+               "或 profiles\\acp\\cordis.patch.yml 里的模型，同桥都能用；只在 dsh 网页版「设置 → 模型」里加的，"
+               "按 dsh 的文档存在网页版自己的配置里，同桥看不到。")
 _LOGIN_ARGS = {"claude": ["auth", "login"], "codex": ["login"], "antigravity": ["login"]}
 _LOGOUT_ARGS = {"claude": ["auth", "logout"], "codex": ["logout"], "antigravity": ["logout"]}
 _logins: dict[str, subprocess.Popen] = {}
@@ -62,7 +70,18 @@ def _agy_cmd() -> list[str]:
     return _command()
 
 
-COMMANDS = {"claude": _claude_cmd, "codex": _codex_cmd, "antigravity": _agy_cmd}
+def _dsh_cmd() -> list[str]:
+    from .dsh import _command
+    return _command()
+
+
+COMMANDS = {"claude": _claude_cmd, "codex": _codex_cmd, "antigravity": _agy_cmd, "dsh": _dsh_cmd}
+
+
+def dsh_home() -> Path:
+    """和 dsh 自己的规则一样：$DSH_HOME（空白当没设），否则 ~/.dsh。"""
+    home = os.environ.get("DSH_HOME", "").strip()
+    return Path(home).expanduser().resolve() if home else Path.home() / ".dsh"
 
 
 def _run(cmd, timeout=20):
@@ -107,11 +126,18 @@ def check(tool: str) -> dict:
     cmd = COMMANDS[tool]()
     prefs = tool_prefs.get(tool)
     row = {"id": tool, "label": label, "install": INSTALL[tool], "logging_in": _login_running(tool),
-           "prefs": prefs, "path": cmd[0] if cmd else "",
+           "prefs": prefs, "path": cmd[0] if cmd else "", "login": tool not in _NO_LOGIN,
            # 指定过程序位置，但那里的文件不在了：这时用的是自动找到的那份
            "exe_missing": bool(prefs["exe"]) and not tool_prefs.exe(tool)}
     if not cmd:
         return {**row, "state": "missing", "why": f"这台电脑上没找到 {label}"}
+    if tool in _NO_LOGIN:
+        vcode, vout = _run(cmd + ["--version"], timeout=30)
+        if vcode is None:
+            return {**row, "state": "error", "why": f"{label} 启动不了：{vout[:200]}"}
+        if vcode != 0:
+            return {**row, "state": "error", "why": f"{label} 启动不了：{vout.strip()[-200:]}"}
+        return {**row, "state": "ready", "detail": _version(vout), "config": _DSH_CONFIG}
     status_args = {"claude": ["auth", "status"], "codex": ["login", "status"], "antigravity": ["login", "--status"]}[tool]
     results = {}
     threads = [threading.Thread(target=lambda k, a: results.__setitem__(k, _run(cmd + a)), args=(k, a))
@@ -152,6 +178,8 @@ def logout(tool: str) -> dict:
     """跑这家自己的退出登录命令。退的是这台电脑上这个工具的登录，不只是同桥里的。"""
     if tool not in LABELS:
         raise ValueError("不认识的工具")
+    if tool in _NO_LOGIN:
+        raise ValueError(_NO_LOGIN[tool])
     cmd = COMMANDS[tool]()
     if not cmd:
         raise ValueError(f"这台电脑上没找到 {LABELS[tool]}")
@@ -170,6 +198,8 @@ def login(tool: str) -> dict:
     """开一个新的命令窗口跑这家自己的登录命令（会打开浏览器），用户照提示登完窗口自己关。"""
     if tool not in LABELS:
         raise ValueError("不认识的工具")
+    if tool in _NO_LOGIN:
+        raise ValueError(_NO_LOGIN[tool])
     cmd = COMMANDS[tool]()
     if not cmd:
         raise ValueError(f"这台电脑上没找到 {LABELS[tool]}，先按卡片上的说明装好")
@@ -179,3 +209,18 @@ def login(tool: str) -> dict:
             return {"started": False, "running": True}
         _logins[tool] = subprocess.Popen(cmd + _LOGIN_ARGS[tool], creationflags=_NEW_CONSOLE)
     return {"started": True, "running": True}
+
+
+def reveal_config(tool: str) -> dict:
+    """在资源管理器里打开 dsh 放配置的文件夹：acp 配置在就选中它，不在就打开家目录。只看不改。"""
+    if tool != "dsh":
+        raise ValueError("只有 DeepSeek Harness 的配置在它自己的文件夹里")
+    home = dsh_home()
+    patch = home / "profiles" / "acp" / "cordis.patch.yml"
+    if patch.is_file():
+        subprocess.Popen(["explorer.exe", "/select," + str(patch)])
+        return {"path": str(patch)}
+    if home.is_dir():
+        subprocess.Popen(["explorer.exe", str(home)])
+        return {"path": str(home)}
+    raise ValueError("还没有 dsh 的配置文件夹：先在终端里运行一次 dsh")

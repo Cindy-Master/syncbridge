@@ -11,8 +11,11 @@ import subprocess
 import urllib.parse
 from pathlib import Path
 
-# 用默认程序打开不会执行代码的类型。带宏的 Office（.docm 等）、网页（.html / .svg）不在里面。
+# 用默认程序打开不会执行代码的类型。带宏的 Office（.docm 等）不在里面。
+# 网页（.html / .htm / .svg）2026-12-23 按用户要求放进来：用浏览器打开，里面的脚本只在浏览器里跑。
+# 代码和脚本（.py / .js / .ps1 / .bat …）仍不在：Windows 上「默认程序」常常就是直接运行。
 OPENABLE = {
+    ".html", ".htm", ".svg",
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
     ".txt", ".md", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini",
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".heic",
@@ -142,6 +145,16 @@ def info(raw: str, cwd: str) -> dict:
     if kind == "rdp" and exists:
         out["rdp"] = _rdp_details(real)
     return out
+
+
+def downloadable(raw: str, cwd: str) -> dict:
+    """手机上点了对话里的文件链接：把这个文件发到手机。只读，不在电脑上打开、不执行任何东西。"""
+    d = info(raw, cwd)
+    if not d["exists"]:
+        raise LinkError("这个文件现在不在了")
+    if d["is_dir"]:
+        raise LinkError("这是电脑上的一个文件夹，手机上打不开；要里面哪个文件，让它把那个文件的完整路径写出来")
+    return d
 
 
 def reveal(raw: str, cwd: str) -> dict:

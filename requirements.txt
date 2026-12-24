@@ -1,2 +1,4 @@
 claude-agent-sdk>=0.2.198
 tzdata  # Windows 上换算 Claude 额度的重置时间要用
+cryptography  # 用手机操作时的端到端加密；不用手机端可以不装
+segno  # 生成绑定手机的二维码；不用手机端可以不装

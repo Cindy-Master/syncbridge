@@ -90,6 +90,7 @@ def main() -> int:
     say("正在启动同步引擎…")
     app.start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv.mobile.start()
     say(f"同桥已启动：{url}\n关掉这个窗口或在界面里点「退出」即可停止。")
     if not a.no_browser:
         webbrowser.open(url)

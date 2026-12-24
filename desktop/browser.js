@@ -5,7 +5,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { webLink } = require('./logic');
-const { listen, publish, EmptyScreenshotError } = require('./browser-control');
+const { listen, publish, EmptyScreenshotError, BrowserProblem } = require('./browser-control');
 
 const partition = 'persist:sb-browser';
 const pageFunction = fs.readFileSync(path.join(__dirname, 'browser-page.js'), 'utf8');
@@ -103,20 +103,36 @@ async function perform(wc, input, accept, signal, inBackground) {
       arguments: [{ value: args }], returnByValue: true
     });
     check(!result.exceptionDetails);
-    return result.result.value;
+    const value = result.result.value;
+    if (value?.error) throw new BrowserProblem(value.error);
+    return value;
   }
   const pause = () => sleep(100, undefined, { signal });
   switch (op) {
     case 'navigate': {
       check(accept(input.url));
       const nav = await send('Page.navigate', { url: input.url });
-      check(!nav.errorText && !nav.isDownload);
+      if (nav.isDownload) throw new BrowserProblem('这个网址是下载文件，浏览器工具不下载');
+      if (nav.errorText) throw new BrowserProblem('网页打不开：' +
+        (/^net::[A-Z_]+$/.test(nav.errorText) ? nav.errorText : '未知原因'));
       while (nav.loaderId && (await frame()).loaderId !== nav.loaderId) await pause();
       while (!await page({ op: 'ready' })) await pause();
       return wc.getURL();
     }
     case 'current_url': return wc.getURL();
-    case 'get_text': return page({ op });
+    case 'get_text': return page({ op, offset: input.offset });
+    case 'snapshot': return page({ op });
+    case 'scroll': return page({ op, selector, direction: input.direction });
+    case 'back': {
+      const { currentIndex, entries } = await send('Page.getNavigationHistory');
+      const entry = entries[currentIndex - 1];
+      if (!entry || entry.url === 'about:blank') throw new BrowserProblem('没有上一页');
+      check(accept(entry.url));
+      await send('Page.navigateToHistoryEntry', { entryId: entry.id });
+      while ((await send('Page.getNavigationHistory')).currentIndex !== currentIndex - 1) await pause();
+      while (!await page({ op: 'ready' })) await pause();
+      return wc.getURL();
+    }
     case 'wait_for':
       check(nonempty(selector) !== nonempty(text));
       while (!await page({ op, selector, text })) await pause();
@@ -136,18 +152,21 @@ async function perform(wc, input, accept, signal, inBackground) {
       wc.sendInputEvent({ type: 'mouseDown', ...point });
       wc.sendInputEvent({ type: 'mouseUp', ...point });
     } else if (op === 'type') {
-      check(nonempty(selector) && typeof text === 'string' && await page({ op, selector }));
+      check(typeof text === 'string');
+      await page({ op, selector });
       checkGuest();
       await wc.insertText(text);
+      await sleep(50, undefined, { signal });
+      return await page({ op: 'typed', selector, text });
     } else if (op === 'press') {
       const key = await page({ op, key: input.key, topLevelOnly: true });
       check(key);
       checkGuest();
       const keyCode = key.key === ' ' ? 'Space' : key.key.replace(/^Arrow/, '');
       // Electron 的 rawKeyDown 负责 keydown，单独的 char 触发默认编辑或表单提交。
-      wc.sendInputEvent({ type: 'rawKeyDown', keyCode });
-      if (key.text) wc.sendInputEvent({ type: 'char', keyCode: key.text });
-      wc.sendInputEvent({ type: 'keyUp', keyCode });
+      wc.sendInputEvent({ type: 'rawKeyDown', keyCode, modifiers: key.modifiers });
+      if (key.text) wc.sendInputEvent({ type: 'char', keyCode: key.text, modifiers: key.modifiers });
+      wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers: key.modifiers });
     } else throw new Error('未知浏览器操作');
     return true;
   } finally {
@@ -163,7 +182,7 @@ async function createBrowser(state, deskPort, testing, { app, session, BrowserWi
   const accept = url => allowed(url, blocked, testing);
   restrictGuestSession(ses, accept);
   const log = path.join(state, 'browser.log');
-  let guest, hidden, pending, stopped = false;
+  let guest, hidden, pending, last, stopped = false;
 
   // 创建和 did-attach 之间也不许创建新窗口。
   const denyPopup = (_event, wc) => {
@@ -188,6 +207,9 @@ async function createBrowser(state, deskPort, testing, { app, session, BrowserWi
       }
       if (!fallback) closeHidden();
       guest = wc;
+      const remember = (_e, url) => { if (wc === guest && webLink(url) && accept(url)) last = url; };
+      wc.on('did-navigate', remember);
+      wc.on('did-navigate-in-page', (e, url, main) => { if (main) remember(e, url); });
       const forget = () => { if (guest === wc) guest = null; };
       wc.once('destroyed', forget);
       wc.once('render-process-gone', forget);
@@ -204,7 +226,13 @@ async function createBrowser(state, deskPort, testing, { app, session, BrowserWi
       wc.on('will-prevent-unload', e => e.preventDefault());
       wc.on('will-attach-webview', e => e.preventDefault());
       if (fallback) wc.setAudioMuted(true);
-      wc.once('dom-ready', () => { if (wc === guest) pending?.(wc); });
+      // 右栏打开「浏览器」会换成一个新的空白页，后台那页也可能被关掉重开：接着打开刚才的网址。
+      wc.once('dom-ready', async () => {
+        if (wc !== guest) return;
+        const ready = pending;
+        if (last && wc.getURL() === 'about:blank') await wc.loadURL(last).catch(() => {});
+        ready?.(wc);
+      });
     });
   }
 

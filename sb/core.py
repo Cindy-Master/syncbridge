@@ -220,6 +220,27 @@ class App:
         if background:
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
+            threading.Thread(target=self._resume_desk, daemon=True).start()
+
+    desk_port = None   # 本机页面服务的端口（make_server 填）：重启后续跑的那一轮也要能用内置浏览器
+
+    def _resume_desk(self) -> None:
+        """同桥重启后，接着做上次退出时被打断的那一轮（设置 → 聊天里能关）。没有要接的就不提前创建对话台。"""
+        if self._stop.wait(2):   # 等本机页面服务起来
+            return
+        try:
+            from .desk.store import has_cut_turns
+            if not has_cut_turns(self.env.state / "desk.sqlite"):
+                return
+            desk = self.desk
+            if self.desk_port:
+                from .desk.tool_api import bind_browser
+                bind_browser(desk, self.desk_port)
+            desk.resume_interrupted()
+        except UserError:
+            pass   # 刚启动就在关了
+        except Exception as e:
+            self.say(f"重启后没能接着做被打断的对话：{type(e).__name__}: {e}")
 
     @property
     def desk(self):

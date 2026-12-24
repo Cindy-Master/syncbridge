@@ -25,50 +25,88 @@ RANGES = ("24h", "7d", "30d", "90d")
 FIELDS = ("input", "output", "cache_write", "cache_read")
 _LOCK = threading.RLock()
 
-# 每百万 token 的美元标准价，顺序同 FIELDS。T3 运行时下载 LiteLLM，
-# 这里离线维护常用模型，缺少缓存写入价时按输入价。不要按相似名称猜新型号。
+# 每百万 token 的美元标准价，顺序同 FIELDS（输入、输出、写缓存、读缓存）。不要按相似名称猜新型号。
+# 2026-12-22 从三家官方价格页核对（标准档；批量、快速、美国区等加价或折扣不算）：
+#   Anthropic  https://platform.claude.com/docs/en/about-claude/pricing
+#              写缓存按 5 分钟那档；1 小时那档是输入的 2 倍，见 _cost 里的 hour_write
+#   OpenAI     https://developers.openai.com/api/docs/pricing
+#              写缓存按 30 分钟那档；超过 272,000 输入 token 的长请求另算，见 _LONG
+#   Google     https://ai.google.dev/gemini-api/docs/pricing
+#              Gemini 4 现在只有隐式缓存，写缓存不另收费，按输入价算；2027-01-12 起改为输入的 1.25 倍
 PRICES = {
-    "claude-3-5-haiku": (0.8, 4, 1, 0.08),
-    "claude-haiku-4-5": (1, 5, 1.25, 0.1),
-    "claude-3-5-sonnet": (3, 15, 3.75, 0.3),
-    "claude-3-7-sonnet": (3, 15, 3.75, 0.3),
-    "claude-sonnet-4": (3, 15, 3.75, 0.3),
-    "claude-sonnet-4-5": (3, 15, 3.75, 0.3),
-    "claude-sonnet-4-6": (3, 15, 3.75, 0.3),
-    "claude-opus-4": (15, 75, 18.75, 1.5),
-    "claude-opus-4-1": (15, 75, 18.75, 1.5),
-    "claude-opus-4-5": (5, 25, 6.25, 0.5),
-    "claude-opus-4-6": (5, 25, 6.25, 0.5),
+    # Anthropic
+    "claude-fable-5-2": (8, 40, 10, 0.2),
+    "claude-mythos-5-2": (8, 40, 10, 0.2),
+    "claude-fable-5-1": (10, 50, 12.5, 0.25),
+    "claude-mythos-5-1": (10, 50, 12.5, 0.25),
+    "claude-fable-5": (10, 50, 12.5, 1),
+    "claude-mythos-5": (10, 50, 12.5, 1),
+    "claude-opus-5-6": (4, 20, 5, 0.2),
+    "claude-opus-5-5": (4, 20, 5, 0.2),
+    "claude-opus-5": (5, 25, 6.25, 0.5),
+    "claude-opus-4-8": (5, 25, 6.25, 0.5),
     "claude-opus-4-7": (5, 25, 6.25, 0.5),
-    "gpt-4o": (2.5, 10, 2.5, 1.25),
-    "gpt-4o-mini": (0.15, 0.6, 0.15, 0.075),
-    "gpt-4.1": (2, 8, 2, 0.5),
-    "gpt-5": (1.25, 10, 1.25, 0.125),
-    "gpt-5-mini": (0.25, 2, 0.25, 0.025),
+    "claude-opus-4-6": (5, 25, 6.25, 0.5),
+    "claude-opus-4-5": (5, 25, 6.25, 0.5),
+    "claude-opus-4-1": (15, 75, 18.75, 1.5),
+    "claude-opus-4": (15, 75, 18.75, 1.5),
+    "claude-sonnet-5-6": (2, 10, 2.5, 0.1),
+    "claude-sonnet-5-5": (2, 10, 2.5, 0.1),
+    "claude-sonnet-5": (2, 10, 2.5, 0.2),
+    "claude-sonnet-4-6": (3, 15, 3.75, 0.3),
+    "claude-sonnet-4-5": (3, 15, 3.75, 0.3),
+    "claude-sonnet-4": (3, 15, 3.75, 0.3),
+    "claude-haiku-5-5": (0.1, 0.5, 0.125, 0.01),       # 提示超过 100,000 token 另算，见 _cost
+    "claude-haiku-4-5": (1, 5, 1.25, 0.1),
+    "claude-3-7-sonnet": (3, 15, 3.75, 0.3),
+    "claude-3-5-sonnet": (3, 15, 3.75, 0.3),
+    "claude-3-5-haiku": (0.8, 4, 1, 0.08),
+    # OpenAI
+    "gpt-6.3-astra": (8, 40, 10, 0.4),
+    "gpt-6.2-astra": (8, 40, 10, 0.4),
+    "gpt-6.2-sol": (2, 10, 2.5, 0.1),
+    "gpt-6.1-terra": (1, 5, 1.25, 0.05),
+    "gpt-6.1-sol": (2, 10, 2.5, 0.1),
+    "gpt-6-astra": (10, 50, 12.5, 1),
+    "gpt-6-sol": (2, 10, 2.5, 0.2),
+    "gpt-6-luna": (0.1, 0.5, 0.125, 0.01),
+    "gpt-5.6-sol": (5, 30, 6.25, 0.5),
+    "gpt-5.6-terra": (2, 12, 2.5, 0.2),
+    "gpt-5.6-luna": (0.2, 1.2, 0.25, 0.02),
+    "gpt-5.5": (5, 30, 5, 0.5),
+    "gpt-5.4": (2.5, 15, 2.5, 0.25),
+    "gpt-5.4-mini": (0.75, 4.5, 0.75, 0.075),
+    "gpt-5.4-nano": (0.2, 1.25, 0.2, 0.02),
+    "gpt-5.3-codex": (1.75, 14, 1.75, 0.175),
+    "gpt-5.2": (1.75, 14, 1.75, 0.175),
     "gpt-5.1": (1.25, 10, 1.25, 0.125),
     "gpt-5.1-codex-mini": (0.25, 2, 0.25, 0.025),
     "gpt-5.1-codex-max": (1.25, 10, 1.25, 0.125),
-    "gpt-5.2": (1.75, 14, 1.75, 0.175),
-    "gpt-5.3-codex": (1.75, 14, 1.75, 0.175),
-    "gpt-5.4": (2.5, 15, 2.5, 0.25),
-    "gpt-5.4-mini": (0.75, 4.5, 0.75, 0.075),
-    "gpt-5.5": (5, 30, 5, 0.5),
+    "gpt-5": (1.25, 10, 1.25, 0.125),
+    "gpt-5-mini": (0.25, 2, 0.25, 0.025),
+    "gpt-4.1": (2, 8, 2, 0.5),
+    "gpt-4.1-mini": (0.4, 1.6, 0.4, 0.1),
+    "gpt-4o": (2.5, 10, 2.5, 1.25),
+    "gpt-4o-mini": (0.15, 0.6, 0.15, 0.075),
+    # Google（Antigravity 里的 Gemini Carbon / Neon / Hydrogen / Helium）
+    "gemini-4-carbon": (4, 20, 4, 0.2),
+    "gemini-4-neon": (3, 15, 3, 0.15),
+    "gemini-4-hydrogen": (1.5, 7.5, 1.5, 0.075),
+    "gemini-helium": (1.5, 7.5, 1.5, 0.075),
+    "gemini-3.1-pro": (2, 12, 2, 0.2),
+    "gemini-3-pro-preview": (2, 12, 2, 0.2),
+    "gemini-3-flash-preview": (0.5, 3, 0.5, 0.05),
     "gemini-2.5-pro": (1.25, 10, 1.25, 0.125),
     "gemini-2.5-flash": (0.3, 2.5, 0.3, 0.03),
     "gemini-2.5-flash-lite": (0.1, 0.4, 0.1, 0.01),
-    "gemini-3-pro-preview": (2, 12, 2, 0.2),
-    "gemini-3.1-pro": (2, 12, 2, 0.2),
-    "gemini-3-flash-preview": (0.5, 3, 0.5, 0.05),
 }
 for _base in ("gpt-5", "gpt-5.1", "gpt-5.2"):
     PRICES[_base + "-codex"] = PRICES[_base]
+# OpenAI 页面上明写了长请求价的：超过 272,000 输入 token（含读缓存）时，输入、读写缓存翻倍，输出 1.5 倍
+_LONG = {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.4", "gpt-5.5"}
 
-# T3 usagePricing.test.ts 中具名模型的离线算例，单独标明来源，不能当成实时牌价。
+# T3 usagePricing.test.ts 中具名模型的离线算例，单独标明来源，不能当成实时牌价。官网有价的已经挪进 PRICES。
 REFERENCE = {
-    "claude-opus-5-5": (4, 20, 5, 0.4),
-    "claude-haiku-5-5": (1, 5, 1.25, 0.1),
-    "gpt-6-astra": (10, 50, 10, 1),
-    "gpt-6-sol": (2, 10, 2, 0.2),
     "gemini-4-argon": (2, 10, 2, 0.1),
 }
 
@@ -133,8 +171,15 @@ def _price(model, overrides):
         return "custom", "", rate
     key = re.sub(r"-(?:\d{8}|\d{4}-\d\d-\d\d)$", "", model.lower().split("[")[0])
     key = re.sub(r"^(?:anthropic|openai|gemini)/", "", key)
+    # Antigravity 本机命令行记的名字带着「· antigravity-local-agy-cli」（缓存里已经存着这样的名字）
+    key = re.sub(r"-?·-?antigravity-local-agy-cli", "", key)
     if key.startswith(("gemini-", "claude-")):
-        key = re.sub(r"-(?:high|medium|extra-low|low|tiered|thinking|agent|orchestrator)$", "", key)
+        # 思考档、分层这些后缀可能连着好几个（如 gemini-4-hydrogen-tiered-high），一个个去掉
+        while True:
+            short = re.sub(r"-(?:high|medium|extra-low|low|tiered|thinking|agent|orchestrator)$", "", key)
+            if short == key:
+                break
+            key = short
         if key == "gemini-3-flash":
             key += "-preview"
         if key == "gemini-3.1-pro-preview":
@@ -152,7 +197,7 @@ def _cost(call, price):
     if source != "custom":
         prompt = sum(call.counts) - call.counts[1]
         if key == "claude-haiku-5-5" and prompt > 100_000:
-            rate = (2, 7.5, 2.5, 0.2)
+            rate = (0.5, 2.5, 0.625, 0.05)      # 官方：提示超过 100,000 token 的请求，各项都按这一档
         if prompt > 200_000:
             if key == "gemini-2.5-pro":
                 rate = (2.5, 15, 2.5, 0.25)
@@ -160,7 +205,7 @@ def _cost(call, price):
                 rate = (4, 18, 4, 0.4)
             elif key in ("claude-sonnet-4", "claude-sonnet-4-5"):
                 rate = (6, 22.5, 7.5, 0.6)
-        if prompt > 272_000 and key in ("gpt-5.4", "gpt-5.5"):
+        if prompt > 272_000 and key in _LONG:
             rate = (rate[0]*2, rate[1]*1.5, rate[2]*2, rate[3]*2)
         if key.startswith("claude-"):
             extra = min(call.hour_write, call.counts[2]) * (2 * rate[0] - rate[2])
@@ -398,7 +443,7 @@ _AG_MODELS = {
 
 
 def _ag_name(raw):
-    raw = re.sub(r"\s*·\s*Antigravity Local AGY CLI", "", raw, flags=re.I)
+    raw = re.sub(r"\s*·\s*Antigravity[\s-]*Local[\s-]*AGY[\s-]*CLI", "", raw, flags=re.I)
     name = re.sub(r"[\s()]+", "-", raw.lower()).strip("-")
     if name.startswith("claude-"):
         name = re.sub(r"^claude-([\d.]+)-(opus|haiku|sonnet)", r"claude-\2-\1", name).replace(".", "-")
@@ -684,4 +729,6 @@ def _summary(home, state_dir, access, prices, period, now):
         by_model[model]["price_status"] = "没有价格"
     return dict(range=period, tools=tools, totals=totals, by_tool=by_tool, by_model=by_model,
                 by_day=dict(sorted(by_day.items())), prices_missing=sorted(missing),
-                note="按 API 价估算，不是你的订阅账单。t3_example 为 T3 测试参考价，未联网核实。没有价格的模型只统计用量。")
+                note="按 API 价估算，不是你的订阅账单。价格是 2026-12-22 从 Anthropic、OpenAI、Google 官网核对的标准价"
+                     "（不含批量、快速模式、美国区等加价或折扣）。t3_example 为 T3 测试参考价，未联网核实。"
+                     "没有价格的模型只统计用量，可以自己填。")

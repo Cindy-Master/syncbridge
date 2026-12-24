@@ -19,7 +19,8 @@ SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
 BROWSER_METHODS = {"browser_navigate": "navigate", "browser_text": "get_text",
                    "browser_screenshot": "screenshot", "browser_click": "click",
-                   "browser_type": "type", "browser_press": "press", "browser_wait_for": "wait_for"}
+                   "browser_type": "type", "browser_press": "press", "browser_wait_for": "wait_for",
+                   "browser_snapshot": "snapshot", "browser_scroll": "scroll", "browser_back": "back"}
 
 
 _ACP_BROWSER = re.compile(r"^(?:Run(?:ning)?\s+)?(?:mcp__syncbridge__|syncbridge[.: ]+)?("
@@ -119,17 +120,23 @@ def _browser_call(desk, tid, name, args):
             server.browser = Browser(desk.state, desk_port=desk.browser_port)
         browser = server.browser
         if name != "browser_navigate":
-            label += " " + check_browser_url(browser.current_url(), blocked)
+            here = browser.current_url()
+            if here == "about:blank":
+                raise BrowserError("浏览器里现在是空白页，先用 browser_navigate 打开网页")
+            label += " " + check_browser_url(here, blocked)
         result = getattr(browser, BROWSER_METHODS[name])(**args)
-        if name == "browser_navigate":
+        if name in ("browser_navigate", "browser_back"):
             check_browser_url(result, blocked)
         if name == "browser_screenshot":
             result = base64.b64encode(result).decode("ascii")
         status = "done"
         return result
     except TimeoutError as exc:
-        raise ValueError("浏览器操作超时") from exc
-    except (OSError, HTTPException, BrowserError, KeyError) as exc:
+        raise ValueError("等到超时也没出现，可能还在加载，也可能页面上的写法不同，用 browser_text 或截图看看"
+                         if name == "browser_wait_for" else "浏览器操作超时") from exc
+    except BrowserError as exc:   # 都是我们自己写的说明，直接告诉 AI 哪里不对
+        raise ValueError("浏览器操作失败：" + str(exc)) from exc
+    except (OSError, HTTPException, KeyError) as exc:
         raise ValueError("浏览器操作失败，请检查网页或重试") from exc
     finally:
         with desk.cond:

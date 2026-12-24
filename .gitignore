@@ -8,3 +8,8 @@ testlab/
 __pycache__/
 *.pyc
 *.log
+# 安卓端的打包产物、下载的库和测试签名
+android/build/
+android/libs/
+android/debug.jks
+android/debug.pass

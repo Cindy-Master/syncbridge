@@ -10,7 +10,7 @@
 """
 from __future__ import annotations
 
-NAMES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "": "未知工具"}
+NAMES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "dsh": "DeepSeek Harness", "": "未知工具"}
 DEFAULT_TOKEN_CAP = 16_000
 BYTE_CAP = 64_000
 COMMAND_TAIL = 2_000

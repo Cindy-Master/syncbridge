@@ -99,4 +99,19 @@ function editMenu(params = {}) {
   return items;
 }
 
-module.exports = { desktopPort, webLink, localPage, permissionAllowed, findPython, readBounds, writeBounds, keptUserData, editMenu, zoomKey };
+// 选项目文件夹：和 Antigravity 的「Open workspace」一样用系统自带的选择文件夹窗口，
+// 能在里面新建文件夹（createDirectory 在 macOS 上才要写明，Windows 的窗口本来就有这个按钮）。
+// 页面传来的起始位置只在是本机已有的文件夹时才用。
+function folderDialog(start, isDir) {
+  const options = { title: '选择项目文件夹', properties: ['openDirectory', 'createDirectory'] };
+  if (typeof start === 'string' && start.length <= 1024 && !start.includes('\0') &&
+      path.win32.isAbsolute(start) && !/^[\\/]{2}/.test(start) && isDir(start)) options.defaultPath = start;
+  return options;
+}
+
+function pickedFolder(result) {
+  const picked = result && !result.canceled && Array.isArray(result.filePaths) ? result.filePaths[0] : '';
+  return typeof picked === 'string' && !picked.includes('\0') && path.win32.isAbsolute(picked) ? picked : '';
+}
+
+module.exports = { desktopPort, webLink, localPage, permissionAllowed, findPython, readBounds, writeBounds, keptUserData, editMenu, zoomKey, folderDialog, pickedFolder };

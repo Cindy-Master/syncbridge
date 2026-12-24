@@ -20,7 +20,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
 
-_PROVIDERS = ("claude", "codex", "antigravity")
+_PROVIDERS = ("claude", "codex", "antigravity", "dsh")
 _LOCK = threading.RLock()
 _MAX_BYTES = 8 * 1024 * 1024
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,47}")
@@ -395,6 +395,8 @@ class ToolsConfig:
             raise ValueError("hidden 应为布尔值")
         if provider == "antigravity":
             raise ValueError("Antigravity 不能按会话关掉 MCP 服务，要在它自己的 mcp_config.json 里删")
+        if provider == "dsh":
+            raise ValueError("DeepSeek Harness 不能按会话关掉 MCP 服务，要在它自己的配置里删")
         with _LOCK:
             doc = self._load()
             names = set(doc["hiddenServers"].get(provider, []))

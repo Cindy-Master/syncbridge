@@ -28,6 +28,7 @@ from pathlib import Path
 from ..xagent import CanonicalSession, PLACEHOLDER
 from . import checkpoints, handoff, tool_prefs, vcs
 from .acp import AntigravityAdapter, _write_json, resolve_agy_model
+from .dsh import DshAdapter
 from .providers import ClaudeAdapter, CodexAdapter, normalize_mode, tier_rank
 from .tool_api import ToolServer
 from .tools_config import ToolsConfig
@@ -38,6 +39,10 @@ FOREVER = -1
 _DEFAULT_SNOOZES = [{"minutes": 60}, {"minutes": 180},
                     {"day": "tomorrow", "time": "09:00"}, {"day": "next_monday", "time": "09:00"}]
 _SIDEBAR_FIELDS = ("id", "pinned", "settled_at", "snooze_until", "archived")
+# 重启后自动发的续跑消息。意思照 T3 Code 的 CONTINUE_PROMPT（RestartContinuation.ts:39-40），自己用中文写的。
+RESUME_TEXT = ("接着上次没做完的往下做。上一轮是被中途打断的，当时已经发起的命令或其他操作，可能已经做完，也可能还在运行。"
+               "要重做其中会改动状态的操作之前，先确认它当时没有生效、现在也不在运行；确认不了就直接说明，不要贸然重做。")
+MAX_RESUME_CRASHES = 3   # 同一轮连着在意外退出时被打断，最多自动接这么多次（T3 的 MAX_CONTINUATION_CHAIN）
 log = logging.getLogger(__name__)
 
 
@@ -76,6 +81,7 @@ def _sink_write(method):
     def write(self, *args, **kwargs):
         with self.lock:
             if not self.finished:
+                self.alive()
                 return method(self, *args, **kwargs)
     return write
 
@@ -87,6 +93,10 @@ def _effort_value(value):
 
 
 _AGY_MODEL_GONE = "Antigravity 已没有原来选的模型，已改用工具默认模型和思考等级。"
+
+
+def _model_gone(provider):
+    return _AGY_MODEL_GONE.replace("Antigravity", handoff.NAMES.get(provider, provider), 1)
 
 
 class _Sink:
@@ -107,6 +117,30 @@ class _Sink:
         self.mcp_error = ""
         self.previous_effort = ""
         self.usage = {}
+        self.tokens = 0             # 这一轮收到了多少 token（见 progress）
+        self.progress_at = 0.0
+
+    def alive(self):
+        """工具这时候还有动静：记下时间，界面据此显示「多久没有新动静」。"""
+        run = self.desk.running.get(self.tid)
+        if run is not None:
+            run["active"] = time.time()
+
+    def progress(self, tokens):
+        """这一轮到现在收到了多少 token（像 Claude Code 状态栏里的「↓ 170.5k tokens」）：工具报了确数用确数，
+        正在流的那段按字数估。界面上数字一直在涨就是在干活，不涨了、也没有别的动静，多半是卡住了。"""
+        with self.lock:
+            if self.finished:
+                return
+            self.tokens = max(0, int(tokens))
+            now = time.time()
+            run = self.desk.running.get(self.tid)
+            if run is not None:
+                run["tokens"], run["active"] = self.tokens, now
+            if now - self.progress_at < 0.7:      # 一秒推一两次就够看了
+                return
+            self.progress_at = now
+            self.desk._publish(self.tid, "progress", {"tokens": self.tokens, "active": now})
 
     def reset_effort(self, requested):
         self.desk.store.update_thread(self.tid, touch=False, effort="")
@@ -118,7 +152,7 @@ class _Sink:
             self.model = self.desk.running[self.tid]["model"] = model
             self.desk.store.update_thread(self.tid, touch=False, model=model, effort=effort)
             if not model:
-                self.desk._notice(self.tid, _AGY_MODEL_GONE, self.provider)
+                self.desk._notice(self.tid, _model_gone(self.provider), self.provider)
 
     def clean(self, value):
         """工具可能把启动参数回显在审批、结果、诊断甚至模型回答里。"""
@@ -217,20 +251,29 @@ class _Sink:
         store = self.desk.store
         with store.lock:
             # ACP 有时到下一条通知才带上文件差异。保留原编号和顺序，改正这一条的类型。
-            if kind == "file_change" and self.provider == "antigravity":
+            if kind == "file_change" and self.provider in ("antigravity", "dsh"):
                 store.db.execute("UPDATE items SET kind='file_change' WHERE id=? AND kind='command'", (self.ids[key],))
             it = store.update_item(self.ids[key], text=text, data=patch_data or None, status=status)
         self.last_write[key] = self.desk.clock()
         self.desk._publish(self.tid, "item", it)
 
     def approval(self, req: dict) -> str:
+        return self._wait(req)["decision"] or "decline"
+
+    def ask(self, req: dict) -> tuple[str, dict]:
+        """工具想问用户几个问题（req["questions"]）：界面上给提问框，返回（决定, {问题: 答案}）。
+        工具拿计划来等批准（req["plan"]）：界面上给计划卡片，退回时用户写的修改意见在 {"feedback": …} 里。"""
+        slot = self._wait(req)
+        return slot["decision"] or "decline", slot.get("answers") or {}
+
+    def _wait(self, req: dict) -> dict:
         req = self.clean(req)
         rid = str(uuid.uuid4())
         slot = {"event": threading.Event(), "decision": None, "thread": self.tid, "req": req,
                 "provider": self.provider, "created": time.time()}
         with self.desk.cond:
             if self.cancelled.is_set() or self.finished or self.desk.closing:
-                return "cancel"
+                return {"decision": "cancel"}
             self.desk._wake_event(self.tid)
             self.desk.approvals[rid] = slot
             child = self.desk.store.thread(self.tid)
@@ -251,7 +294,7 @@ class _Sink:
                                                        data={"pending": False})
                 self.desk._publish(parent, "item", resolved)
             self.desk._publish(self.tid, "approval_done", {"id": rid, "decision": slot["decision"]})
-        return slot["decision"] or "decline"
+        return slot
 
     @_sink_write
     def finish_running(self, interrupted: bool):
@@ -263,6 +306,21 @@ class _Sink:
         finally:
             self.finished = True
             self.suggest = None
+
+
+def _fork_tidy(item):
+    """分叉带过去的记录只当历史看：这些事是原对话做的，不能在新对话里再被续跑、退回文件或当成还在跑。"""
+    data, text, status = dict(item["data"]), item["text"], item["status"]
+    for key in ("cut", "resumed", "pending"):
+        data.pop(key, None)
+    if isinstance(data.get("turn"), dict):
+        data["turn"] = {k: v for k, v in data["turn"].items() if k != "checkpoint"}    # 文件快照是原对话的
+    if data.pop("child_id", None):       # 子任务、旁聊留在原对话里
+        data.pop("task_status", None)
+        text = "（原对话里的子任务）" + text
+    if status == "running":
+        status = "interrupted"
+    return text, data, status
 
 
 def _writing(method):
@@ -312,7 +370,7 @@ class Desk:
         self._pin_top = self.store.top_pin()
         self._preset_file = self.state / "desk-snooze.json"
         self.adapters = adapters or {"claude": ClaudeAdapter(), "codex": CodexAdapter(),
-                                     "antigravity": AntigravityAdapter(self.state)}
+                                     "antigravity": AntigravityAdapter(self.state), "dsh": DshAdapter(self.state)}
         self.cond = threading.Condition()
         self.events: dict[str, list] = {}
         self.seq = 0
@@ -370,6 +428,9 @@ class Desk:
             with self.cond:
                 if not self.closing and not sink.cancelled.is_set() and self._suggestion_tokens.get(tid) is token:
                     self._suggestions[tid] = value
+                    # 告诉页面「建议到了」：Claude 的建议是一轮答完后才另外生成的，晚几秒；
+                    # 页面原来只在一轮结束时问一次（Codex 另外再问几次），晚到的常常要切走再切回来才看得到
+                    self._publish(tid, "suggestion", {})
         return receive
 
     def _check_open(self):
@@ -617,10 +678,19 @@ class Desk:
             if missing:
                 self._notice(tid, _AGY_MODEL_GONE, "antigravity")
 
-    def thread_view(self, tid: str) -> dict:
+    def thread_view(self, tid: str, tail: int = 0) -> dict:
+        """tail：只要最近的至少这么多条记录（在一轮的开头切开，不把一轮拦腰截断），earlier 报还有多少条没给。
+        手机上切换对话用：上千条记录的对话一次有好几 MB，经中转要一两秒，而打开时只看得到最后几轮。"""
         self._upgrade_agy(tid)
         with self.cond, self.store.lock:
-            return self._thread_view(tid)
+            view = self._thread_view(tid)
+        items, cut = view["items"], 0
+        if tail > 0 and len(items) > tail:
+            cut = len(items) - tail
+            while cut > 0 and not (items[cut]["kind"] == "user" and not items[cut]["data"].get("steer")):
+                cut -= 1
+        view["items"], view["earlier"] = items[cut:], cut
+        return view
 
     def _thread_view(self, tid):
         t = self.store.thread(tid)
@@ -630,8 +700,11 @@ class Desk:
         pending = [{"id": rid, "provider": s["provider"], **s["req"]} for rid, s in self.approvals.items() if s["thread"] == tid]
         run = self.running.get(tid)
         return {"thread": t, "items": self.store.items(tid), "native": {k: v for k, v in pts.items() if v},
-                "running": {k: v for k, v in run.items() if k in ("provider", "model", "started")} if run else None,
-                "approvals": pending, "seq": self.seq, "queue": self.store.queue(tid)}
+                # idle：多少秒没有新动静（给秒数不给时刻：手机上的钟和电脑的可能对不上）
+                "running": {**{k: v for k, v in run.items() if k in ("provider", "model", "started", "tokens")},
+                            "idle": max(0.0, time.time() - run.get("active", run.get("started", time.time())))} if run else None,
+                "approvals": pending, "seq": self.seq, "queue": self.store.queue(tid),
+                "background": [] if run else self.background(tid)}
 
     # ---------- 动作 ----------
     def _reserve_repo(self, tid, root):
@@ -672,6 +745,7 @@ class Desk:
                 raise ValueError("没能备份现在的文件，已取消退回")
             backup = {"root": root, "ref": ref, "now": now,
                       "paths": checkpoints.restore_paths(root, before, now)}
+        self._release(tid)      # 开着的进程还带着被退回的那几轮，不能再用
         with self.cond:
             token = self.store.rewind(tid, user, backup)
             self._reset_events(tid)
@@ -708,6 +782,45 @@ class Desk:
             raise ValueError("未知的工具")
         with self.cond:
             return self.store.create_thread(cwd, title, provider, model, mode, group_id=group_id, effort=_effort_value(effort))
+
+    @_writing
+    def move(self, tid: str, cwd: str) -> dict:
+        """把对话换到另一个项目文件夹（照 T3 Code 的 Move to project / Change project folder）：
+        之后的消息在新文件夹里做；各家原来的会话是在旧文件夹里开的，作废，下一轮把之前的记录交接过去。
+        旧文件夹里的文件不动。空对话（刚点了新对话还没说话）就是选项目。"""
+        path = os.path.normpath(str(cwd or "").strip().strip('"'))
+        if path.startswith("\\\\") or not os.path.isabs(path) or not os.path.isdir(path):
+            raise ValueError("要选本机上已有的文件夹")
+        with self.cond:
+            self._check_open()
+            t = self._active_thread(tid)
+            if t["kind"]:
+                raise ValueError("旁聊和子任务跟着主对话的项目走")
+            if tid in self.running:
+                raise ValueError("这一轮做完再换")
+            if os.path.normcase(os.path.normpath(t["cwd"])) == os.path.normcase(path):
+                return t
+            had = bool(self.store.items(tid))
+        self._release(tid)      # 开着的进程是在旧文件夹里起的
+        with self.cond:
+            self.store.move_thread(tid, path)
+            if had:
+                self._notice(tid, f"换到了「{Path(path).name or path}」（{path}）。之后在这里做，之前的对话会交给工具接着看；"
+                                  "原来文件夹里的文件没动。")
+            self._publish(tid, "reset", {})
+        return self.store.thread(tid)
+
+    def scratch(self) -> str:
+        """不放进项目的对话用的临时文件夹（照 T3 Code 的 No project：~/.t3/scratch/<日期>-…）。"""
+        root = self.state / "scratch"
+        for n in range(100):
+            target = root / (time.strftime("%Y%m%d-%H%M%S") + (f"-{n}" if n else ""))
+            try:
+                target.mkdir(parents=True)
+                return str(target)
+            except FileExistsError:
+                continue
+        raise ValueError("建不了临时文件夹")
 
     @_writing
     def send_multi(self, cwd, text, models, mode="default", *, confirm=False, effort=""):
@@ -781,8 +894,41 @@ class Desk:
             raise ValueError("这个对话已归档，请先取消归档")
         return t
 
+    def _release(self, tid) -> bool:
+        """关掉各家为这个对话留着的进程，连同后台的活。回退、新会话、归档、用户要停后台时用。不要拿着 cond 调。"""
+        done = False
+        for ad in self.adapters.values():
+            release = getattr(ad, "release", None)
+            if callable(release):
+                try:
+                    done = bool(release(tid)) or done
+                except Exception:
+                    pass
+        return done
+
+    def background(self, tid) -> list:
+        """这个对话后台还在跑的活（没有一轮在跑时界面据此给「停掉后台」的入口）。"""
+        out = []
+        for ad in self.adapters.values():
+            check = getattr(ad, "background", None)
+            if callable(check):
+                try:
+                    out += [str(x) for x in check(tid) or []]
+                except Exception:
+                    pass
+        return out
+
+    def _last_turn_done(self, tid, wake_user) -> bool:
+        """工具自己接着干的这一轮之前，用户那一轮是不是正常做完的。"""
+        for i in reversed(self.store.items(tid)):
+            if i["kind"] == "user" and i["ordinal"] < wake_user["ordinal"] and not i["data"].get("steer") \
+                    and not i["data"].get("wake"):
+                return (i["data"].get("turn") or {}).get("state") == "done"
+        return True
+
     @_writing
     def clear_session(self, tid: str) -> dict:
+        self._release(tid)
         with self.cond:
             self._active_thread(tid)
             divider = self.store.clear_session(tid)
@@ -806,6 +952,52 @@ class Desk:
             if not native:
                 raise ValueError("还没有可压缩的会话，请先发消息")
             return self._start(tid, t, "/compact", [], provider, t["model"], t["mode"], data={"compact": True})
+
+    @_writing
+    def fork(self, tid: str, item: str) -> dict:
+        """从一条回答分叉出一个新对话（照 T3 Code 的「Fork from this response」）：新对话带着到这条回答所在
+        那一轮为止的内容，原对话不动。工具自己能分叉会话的（Claude Code、Codex）接上完整的上下文；
+        接不上的，等新对话发第一条消息时按历史交接。"""
+        with self.cond:
+            self._check_open()
+            src = self._active_thread(tid)
+            if src["kind"]:
+                raise ValueError("请在主对话里分叉")
+            point = self.store.item(item)
+            if (not point or point["thread_id"] != tid or point["kind"] != "assistant"
+                    or point["data"].get("subagent")):
+                raise ValueError("请选择这个对话里的一条回答")
+            items = self.store.items(tid)
+            at = next(n for n, i in enumerate(items) if i["id"] == item)
+            end = next((n for n in range(at + 1, len(items))
+                        if items[n]["kind"] == "user" and not items[n]["data"].get("steer")), len(items))
+            latest = end == len(items)
+            if latest and tid in self.running:
+                raise ValueError("这一轮还没做完，做完再分叉")
+            upto = items[end - 1]["ordinal"]
+            answer = next((i for i in reversed(items[:end]) if i["kind"] == "assistant"
+                           and not i["data"].get("subagent") and i["text"].strip()), None)
+            if not answer:
+                raise ValueError("这条回答是空的，换一条再分叉")
+            provider = src["provider"]
+            pt = self.store.provider_thread(tid, provider)
+        native, covered = "", 0
+        native_fork = getattr(self.adapters.get(provider), "fork_native", None)
+        if pt and pt.get("native_id") and callable(native_fork) and answer["provider"] == provider:
+            whole = latest and pt["covered"] >= answer["ordinal"]     # 原会话正好到这里：整个抄过去
+            try:
+                native = native_fork(native_id=pt["native_id"], cwd=src["cwd"], answer=answer["text"], latest=whole) or ""
+            except Exception as e:      # 接不上不算失败：新对话第一条消息时按历史交接
+                log.warning("没能分叉 %s 的原生会话：%s", provider, type(e).__name__)
+            covered = min(pt["covered"], upto) if whole else upto
+        with self.cond:
+            self._check_open()
+            new = self.store.fork_thread(src, upto, ((src["title"] or "").strip() + " 分叉").strip(), _fork_tidy)
+            if native:
+                self.store.set_provider_thread(new["id"], provider, native, covered, pt["model"], pt.get("effort") or "")
+            self.store.add_item(new["id"], "notice", "从「%s」分叉出来，带着到这条回答为止的内容" % (src["title"] or "（未命名）"),
+                                {"forked_from": {"thread": tid, "item": item}, "native": bool(native)}, provider)
+        return self.store.thread(new["id"])
 
     @_writing
     def start_side(self, parent_tid: str, question: str, provider=None, model=None, effort=None) -> dict:
@@ -977,7 +1169,7 @@ class Desk:
             if action == "pin":
                 self._pin_top = max(now, self._pin_top + len(rows))
                 position = self._pin_top
-            before, after, hooks = [], [], []
+            before, after, hooks, released = [], [], [], []
             for t in rows:
                 state = self._sidebar_state(t)
                 if action == "archive":
@@ -985,6 +1177,7 @@ class Desk:
                         label = {"side": "旁聊", "delegate": "子任务"}.get(t["kind"], "这个对话")
                         raise ValueError(f"{label}还在进行中，先停下再归档")
                     state["archived"] = 1
+                    released.append(t["id"])
                 elif action == "unarchive":
                     state["archived"] = 0
                 elif action == "pin":
@@ -1021,6 +1214,8 @@ class Desk:
             if action in ("unpin", "settle", "snooze", "archive"):
                 token = uuid.uuid4().hex
                 self._undos[token] = (stamp + 5, before, after)
+        for gone in released:
+            self._release(gone)     # 归档了就没人看它了：留着的进程和后台的活一起关掉
         # 不持有调度锁调用 App。只使用数据库里的路径，专用工作区单独传给 ProjectScripts。
         if self.settle_hook:
             for t in hooks:
@@ -1128,16 +1323,67 @@ class Desk:
 
     @_writing
     # ---------- 两个已有对话之间互相发消息 ----------
+    def _ancestors(self, tid):
+        """派这个对话的那一串：父、祖父……（主对话在最后）。"""
+        out, t = [], self.store.thread(tid)
+        while t and t["parent_id"] and len(out) < 10:
+            t = self.store.thread(t["parent_id"])
+            if t:
+                out.append(t)
+        return out
+
+    def _kin(self, tid):
+        """同一个主对话下能互相发消息的：主对话本身、它下面的子任务和孙任务（旁聊、已归档的不算）。
+        返回 [(对话, 关系)]，已取消的子任务也在里面（发的时候再拒），自己不在里面。"""
+        ups = self._ancestors(tid)
+        root = ups[-1] if ups else self.store.thread(tid)
+        mine = {c["id"] for c in self.store.families([tid]).get(tid, [])}
+        rows = [root] + self.store.families([root["id"]]).get(root["id"], [])
+        out = []
+        for t in rows:
+            if t["id"] == tid or t["archived"] or (t["kind"] and t["kind"] != "delegate"):
+                continue
+            if any(t["id"] == u["id"] for u in ups):
+                how = "派你的对话" if t["id"] == ups[0]["id"] else "主对话"
+            elif t["id"] in mine:
+                how = "你派的子任务" if t["parent_id"] == tid else "你派的子任务派的孙任务"
+            else:
+                how = "同一个主对话下的子任务"
+            out.append((t, how))
+        return out
+
+    def _cancelled_task(self, tid):
+        """已取消的子任务：不再自动回信，也不收别的对话的消息、回信和通知（不会被叫醒）。调用方持有 cond。"""
+        t = self.store.thread(tid)
+        return bool(t and t["kind"] == "delegate" and (self.store.task_of_child(tid) or {}).get("status") == "cancelled")
+
+    def _depth(self, tid):
+        """主对话 0，子任务 1，孙任务 2。"""
+        return len(self._ancestors(tid))
+
     def peers(self, tid, query="", limit=30):
-        """可以发消息的其他对话：没归档的主对话（不含子任务和旁聊），最近活动的在前。"""
+        """可以发消息的其他对话：同一个主对话下的（主对话、子任务、孙任务，标着关系）排在前面，
+        再是别的没归档的主对话（别的主对话下的子任务和旁聊不列），最近活动的在前。"""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit 要在 1 到 100 之间")
         q = (query or "").strip().casefold()
         with self.cond:
             self._active_thread(tid)
-            rows = []
-            for t in self.store.threads(limit=500):
-                if t["id"] == tid or (q and q not in (t["title"] or "").casefold() and q not in (t["cwd"] or "").casefold()):
+            rows, seen = [], set()
+            kin = [(t, how) for t, how in self._kin(tid) if t.get("task_status") != "cancelled"]
+            for t, how in kin + [(t, "") for t in self.store.threads(limit=500)]:
+                if t["id"] == tid or t["id"] in seen or (q and q not in (t["title"] or "").casefold()
+                                                         and q not in (t["cwd"] or "").casefold()):
+                    continue
+                seen.add(t["id"])
+                if how:
+                    rows.append({"id": t["id"], "title": t["title"], "relation": how,
+                                 **({"task_id": t["task_id"], "task_status": t["task_status"]} if t.get("task_id") else {}),
+                                 "provider": t["provider"], "model": t["model"], "running": t["id"] in self.running,
+                                 "waiting": bool(self._waiting_count(t["id"])),
+                                 "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(t["updated"]))})
+                    if len(rows) >= limit:
+                        break
                     continue
                 rows.append({"id": t["id"], "title": t["title"], "cwd": t["cwd"], "provider": t["provider"],
                              "model": t["model"], "running": t["id"] in self.running,
@@ -1148,8 +1394,9 @@ class Desk:
         return {"threads": rows}
 
     def _peer_hop(self, tid):
-        """当前这一轮是第几次来回：由用户发起的算 0，由别的对话的消息或回信叫起来的接着往下数。"""
-        users = [i for i in self.store.items(tid) if i["kind"] == "user" and not i["data"].get("steer")]
+        """当前这一轮是第几次来回：看最后一条收到的消息。用户发的（包括插话）算 0，
+        别的对话的消息或回信（包括中途插进来的）接着往下数。"""
+        users = [i for i in self.store.items(tid) if i["kind"] == "user" and not i["data"].get("wake")]
         data = users[-1]["data"] if users else {}
         link = data.get("peer") or data.get("peer_reply") or {}
         return link.get("hop", 0) if isinstance(link.get("hop"), int) else 0
@@ -1164,11 +1411,8 @@ class Desk:
         with self.cond:
             self._check_open()
             me = self._active_thread(tid)
-            target = self.store.thread(to)
-            if not target or target["archived"] or target["kind"]:
-                raise ValueError("找不到这个对话，或它不能收消息（已归档、是子任务或旁聊）")
-            if target["id"] == tid:
-                raise ValueError("不能给自己发")
+            target = self._peer_target(tid, to)
+            to = target["id"]
             provider = target["provider"]
         ok, why = self._available(provider) if provider in self.adapters else (False, "对方用的工具不可用")
         if not ok:
@@ -1176,45 +1420,107 @@ class Desk:
         with self.cond:
             self._check_open()
             hop = self._peer_hop(tid) + 1
-            if hop > PEER_HOPS:
-                raise ValueError(f"你们已经连着来回 {PEER_HOPS} 次了，用户一直没插话。先停下，把情况告诉用户。")
+            # 同一个主对话下面（主对话、子任务、孙任务之间）是在分工干活，放宽到 PEER_FAMILY_HOPS；
+            # 和别的主对话之间照旧 PEER_HOPS（防两个不相干的 AI 聊个没完）
+            limit = PEER_FAMILY_HOPS if any(k["id"] == target["id"] for k, _ in self._kin(tid)) else PEER_HOPS
+            if hop > limit:
+                raise ValueError(f"你们已经连着来回 {limit} 次了，用户一直没插话。先停下，把情况告诉用户。")
             target = self.store.thread(to)
             title = me["title"] or "（未命名）"
             message = (f"【来自对话「{title}」（编号 {tid}）的消息】\n{text}\n\n"
-                       "（这是另一个对话里的 AI 发来的。你答完后，回答会自动送回给它。）")
-            self.store.queue_add(to, message, {"peer": {"from": tid, "title": title, "hop": hop}},
-                                 target["provider"], target["model"], target["mode"])
+                       "（这是另一个对话里的 AI 发来的。你答完后，回答会自动送回给它；"
+                       "已经用 peer_send 单独回过它的话，就不再自动送。）")
+            run = self.running.get(tid)
+            if run is not None:     # 这一轮单独回过谁：轮末就不再把整轮回答当回信送给它
+                run.setdefault("peer_sent", {})[to] = time.time()
+            q = self.store.queue_add(to, message, {"peer": {"from": tid, "title": title, "hop": hop}},
+                                     target["provider"], target["model"], target["mode"])
             self._wake_event(to, message=True)
             self._queue_event(to)
             busy, paused = to in self.running, bool(target["queue_paused"])
         started = self._drain(to)
-        status = "started" if started else ("paused" if paused and not busy else "queued")
-        note = {"started": "对方已开始处理。", "queued": "对方正在忙，排在它后面。",
+        steered = None if started else self._nudge(to, q)
+        status = "started" if started else "steered" if steered else ("paused" if paused and not busy else "queued")
+        note = {"started": "对方已开始处理。", "steered": "对方正在忙，这条已经插进它当前这一轮，它手上这一步做完就会看到。",
+                "queued": "对方正在忙，这条插不进它当前这一轮，排在它这一轮后面。",
                 "paused": "对方的排队暂停着，用户点「继续」后才会处理。"}[status]
         return {"to": to, "title": target["title"], "status": status, "hop": hop,
                 "next": note + "答完会把回答送回来并叫醒你，不用轮询；没别的事就结束这一轮。"}
 
-    def _peer_reply(self, tid, user, state):
-        """调用方持有 cond。这一轮是别的对话发来的：把回答放进对方的排队并叫醒它，返回要接着发的对话编号。"""
-        peer = (user.get("data") or {}).get("peer")
-        if not isinstance(peer, dict) or self.closing:
+    def _peer_target(self, tid, to):
+        """发消息的对象：对话编号，或子任务编号。子任务、孙任务只认同一个主对话下的；已取消的不收。调用方持有 cond。"""
+        target = self.store.thread(to)
+        if not target:
+            row = self.store.task_by_id(to)
+            target = self.store.thread(row["child_id"]) if row else None
+        if not target or target["archived"]:
+            raise ValueError("找不到这个对话，或它已归档")
+        if target["id"] == tid:
+            raise ValueError("不能给自己发")
+        if target["kind"]:
+            kin = {t["id"]: t for t, _ in self._kin(tid)}
+            if target["kind"] != "delegate" or target["id"] not in kin:
+                raise ValueError("子任务只能和同一个主对话下的对话互相发消息；旁聊和别的主对话下的子任务收不了")
+            if kin[target["id"]].get("task_status") == "cancelled":
+                raise ValueError("这个子任务已经取消了，收不了消息；要接着做就重新派一个")
+        return target
+
+    def _nudge(self, tid, q):
+        """刚排进去的这条（别的对话的消息或回信）：对话正在忙就插进它当前这一轮，手上这一步做完就读到。
+        插不进（工具不支持中途插话、这一轮刚好结束、被别处先取走）就留在排队里，这一轮做完照常发。"""
+        with self.cond:
+            run = self.running.get(tid)
+            if not run or self.closing or run.get("stopping") or self._cancelled_task(tid):
+                return None
+            provider = run["provider"]
+        if not getattr(self.adapters.get(provider), "can_steer", True):
             return None
+        try:
+            user = self._steer(tid, q["text"], [], provider, q["model"], q["mode"], queued=q)
+        except (KeyError, ValueError):
+            return None
+        if user:
+            self._queue_event(tid)
+        return user
+
+    def _peer_replies(self, tid, user, state, sent=None, notified=None):
+        """调用方持有 cond。这一轮里别的对话发来的消息（开头那条，和中途插进来的）：各自把回答放进对方的排队。
+        sent：这一轮用 peer_send 单独发过的对象和时间。收到消息之后单独回过对方，就不再自动送：
+        中途插进来的消息，这一轮剩下的回答多半是写给自己用户的（2026-12-22 一个对话已经单独回过另一个，
+        轮末又把写给用户的进度和待拍板的问题当回信送了过去）。
+        notified：这一轮是子任务做完、已经通知了派它的对话；它中途追加的指示就不再另送一份回信（结果用 task_status 取）。
+        返回 [(对方的编号, 排进去的那条)]。"""
+        sent = sent or {}
+        if self.closing:
+            return []
+        items = self.store.items(tid)
+        asked = [i for i in items if i["kind"] == "user" and i["ordinal"] >= user["ordinal"]
+                 and isinstance(i["data"].get("peer"), dict) and (i["id"] == user["id"] or i["data"].get("steer"))]
+        return [r for r in (self._peer_reply(tid, ask, state, items) for ask in asked
+                            if sent.get(ask["data"]["peer"].get("from"), 0) < ask["created"]
+                            and ask["data"]["peer"].get("from") != notified) if r]
+
+    def _peer_reply(self, tid, user, state, items):
+        peer = user["data"]["peer"]
         src = self.store.thread(peer.get("from", ""))
-        if not src or src["archived"]:
+        if not src or src["archived"] or self._cancelled_task(src["id"]):
             return None
         me = self.store.thread(tid) or {}
-        texts = [i["text"] for i in self.store.items(tid)
-                 if i["kind"] == "assistant" and i["ordinal"] > user["ordinal"] and (i["text"] or "").strip()]
+        texts = [i["text"] for i in items       # 子代理说的话不算：那是它们自己干活的过程
+                 if i["kind"] == "assistant" and i["ordinal"] > user["ordinal"] and (i["text"] or "").strip()
+                 and not i["data"].get("subagent")]
         answer = "\n\n".join(texts).strip()[-20000:]
         if state != "done":
             answer = {"error": "对方这一轮出错了", "stopped": "对方这一轮被停下了"}[state] + ("。已有的回答：\n" + answer if answer else "。")
         title = me.get("title") or "（未命名）"
         message = f"【对话「{title}」（编号 {tid}）的回信】\n" + (answer or "（对方没有文字回答）")
-        self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title, "hop": peer.get("hop", 0)}},
-                             src["provider"], src["model"], src["mode"])
+        q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title, "hop": peer.get("hop", 0)}},
+                                 src["provider"], src["model"], src["mode"])
+        # 在这边标一行：这段回答是写给对方的，送过去了（原来看着跟普通回答一样，像是没回对方，2026-12-23 用户问）
+        self._notice(tid, f"上面的回答已作为回信送给「{src['title'] or '（未命名）'}」")
         self._wake_event(src["id"], message=True)
         self._queue_event(src["id"])
-        return src["id"]
+        return src["id"], q
 
     def delegate_capabilities(self, tid):
         providers = self.providers()
@@ -1222,7 +1528,9 @@ class Desk:
             parent = self._active_thread(tid)
             for p in providers:
                 p["effective_mode"] = self._ceiling(parent, p["id"])
-        return {"providers": providers}
+            deep = self._depth(tid) >= 2
+        return {"providers": providers, "can_delegate": not deep,
+                **({"note": "你是孙任务，不能再派子任务：最多派到孙任务这一层"} if deep else {})}
 
     @_writing
     def _model_efforts(self, provider, model):
@@ -1263,6 +1571,8 @@ class Desk:
         with self.cond:
             self._check_open()
             parent = self._active_thread(tid)
+            if self._depth(tid) >= 2:
+                raise ValueError("孙任务不能再派子任务：最多派到孙任务这一层")
             if self.running.get(tid, {}).get("stopping"):
                 raise ValueError("主对话正在停止")
             tier = self._ceiling(parent, provider)
@@ -1303,6 +1613,14 @@ class Desk:
         row = self.store.task(tid, task_id, deliver=True)
         if row["status"] == "working":
             row.pop("result")
+        elif row.get("delivered"):
+            # 结果交给派它的对话了：照 T3，再空闲一会儿就在 Codex 那头归档它的会话（再发消息时续接会先恢复）
+            child = self.store.thread(row["child_id"])
+            later = getattr(self.adapters.get(child["provider"] if child else ""), "unload_later", None)
+            native = (self.store.provider_thread(row["child_id"], child["provider"]) or {}).get("native_id") \
+                if child and callable(later) else ""
+            if native and row["child_id"] not in self.running:
+                later(row["child_id"], native, archive=True)
         return row
 
     @_writing
@@ -1332,7 +1650,7 @@ class Desk:
         if suppress or self.closing or key in self._waiting_tasks:
             return
         t = self.store.thread(parent)
-        if not t or t["archived"] or self.running.get(parent, {}).get("stopping"):
+        if not t or t["archived"] or self.running.get(parent, {}).get("stopping") or self._cancelled_task(parent):
             return
         outcome = {"done": "做完了", "failed": "失败了", "cancelled": "已取消"}[status]
         message = f"子任务「{task['title']}」{outcome}（编号 {key}），用 task_status 取结果。"
@@ -1365,7 +1683,8 @@ class Desk:
         try:
             servers = config.sessions_mcp_servers(provider, issues=issues)
             hidden = config.hidden_skills(provider)
-            off = [] if provider == "antigravity" else config.hidden_servers(provider)
+            # Antigravity 和 DeepSeek Harness 的 ACP 没法按会话关掉它们自己配置里的服务
+            off = config.hidden_servers(provider) if provider in ("claude", "codex") else []
             templates = config.list_servers() if servers else {}
         except (ValueError, OSError):
             sink.item("mcp-config", "notice", "无法读取工具设置，已跳过额外服务和技能设置")
@@ -1398,8 +1717,9 @@ class Desk:
     @_writing
     def send(self, tid: str, text: str, provider: str, model: str = "", mode: str = "default",
              attachments: list | None = None, follow: str = "steer", composer: dict | None = None,
-             *, effort: str | None = None, effort_reset=False) -> dict:
-        """发一条消息。工具还在跑时：follow="steer" 插进这一轮（同一个工具且它支持时），否则排队等这一轮做完。"""
+             *, effort: str | None = None, effort_reset=False, client: str | None = None) -> dict:
+        """发一条消息。工具还在跑时：follow="steer" 插进这一轮（同一个工具且它支持时），否则排队等这一轮做完。
+        client="phone"：用户是在手机上发的（交给工具时会告诉它，见 PHONE_CONTEXT）。"""
         self._active_thread(tid)
         if provider not in self.adapters:
             raise ValueError("未知的工具")
@@ -1416,6 +1736,8 @@ class Desk:
         if not text and not atts:
             raise ValueError("消息是空的")
         data = {"attachments": atts} if atts else {}
+        if client == "phone":
+            data["client"] = "phone"
         if composer:
             data.update({key: composer[key] for key in ("body", "quotes", "reviews") if key in composer})
         if not text:
@@ -1437,7 +1759,7 @@ class Desk:
             if not run and (t["queue_paused"] or not self.store.queue(tid)):
                 return self._start(tid, t, text, atts, provider, model, mode, data=data)
         if run and follow == "steer" and run["provider"] == provider and not effort_reset:
-            user = self._steer(tid, text, atts, provider, model, mode, effort=effort)
+            user = self._steer(tid, text, atts, provider, model, mode, effort=effort, client=client)
             if user:
                 return user
         with self.cond:
@@ -1478,7 +1800,7 @@ class Desk:
             self.store.update_thread(tid, provider=provider, model=model, mode=mode, effort=effort, **fields)
             # 记下这一轮开始时的思考等级：Antigravity 会在轮中把对话的等级改成它实际用的那档，插话要和开始时比
             self.running[tid] = {"provider": provider, "model": model, "started": time.time(),
-                                 "compact": user["data"].get("compact", False), "effort": effort}
+                                 "compact": user["data"].get("compact", False), "effort": effort, "user": user["id"]}
             self._workers = {w: key for w, key in self._workers.items() if w.is_alive()}
             self._workers[worker] = tid
             worker.start()
@@ -1497,7 +1819,31 @@ class Desk:
         self._publish(tid, "turn", {"state": "started", "provider": provider, "model": model})
         return user
 
-    def _steer(self, tid, text, atts, provider, model, mode, queued=None, effort=None, why=None) -> dict | None:
+    def tool_resumed(self, tid, provider, native=None):
+        """工具在两轮之间自己又开始干活了（后台的活有了进展、到点叫醒）：开一轮把它的输出接住。
+        True：开了；False：这会儿正有一轮在跑，由那一轮来接；None：这个对话不会再有人接。
+        native：那个进程开着的原会话编号。对话已经回退或换了新会话时对不上，不能再把旧会话的输出写进来。"""
+        with self.cond:
+            if self.closing or tid in self._rewinding:
+                return None
+            t = self.store.thread(tid)
+            if not t or t["archived"] or t["provider"] != provider:
+                return None
+            if native is not None:
+                pt = self.store.provider_thread(tid, provider)
+                if (pt or {}).get("native_id", "") != native:
+                    return None
+            if tid in self.running:
+                return False
+            try:
+                self._start(tid, t, f"后台的活有了新进展，{handoff.NAMES.get(provider, provider)} 接着处理。", [], provider,
+                            t["model"], t["mode"],
+                            data={"wake": True})
+            except Exception:
+                return None
+            return True
+
+    def _steer(self, tid, text, atts, provider, model, mode, queued=None, effort=None, why=None, client=None) -> dict | None:
         """插进正在跑的这一轮。先记下这条消息再插（它引出的回复才排在它后面）；插不进就删掉、改成排队。
         why 是列表时，插不进的原因放进去，好告诉用户。"""
         def refuse(reason):
@@ -1518,12 +1864,20 @@ class Desk:
             if t["parent_id"] and (t["provider"] != provider or
                                    t["mode"] != self._bounded(t, provider, mode, notify=bool(queued))):
                 return refuse("这条的权限和这一轮不同")
-        data = {"steer": True, **({"attachments": atts} if atts else {})}
+        data = {"steer": True, **({"attachments": atts} if atts else {}), **({"client": "phone"} if client == "phone" else {})}
         user = (self.store.take_queued(tid, queued["id"], steer=True) if queued else
                 self.store.add_item(tid, "user", text, data, provider, model))
+        context = _client_context(queued["data"] if queued else data, text)
+        extra = {}
+        if context and getattr(ad, "takes_context", False):
+            extra["context"] = context
+        elif context:
+            text = text + "\n\n<system-reminder>\n" + context + "\n</system-reminder>"
         accepted = False
         try:
-            accepted = ad.steer(tid, text, atts)
+            # 用户本人说的话如实告诉工具；别的对话的消息、回信不算
+            human = not (queued and _follows_thread(queued["data"]))
+            accepted = ad.steer(tid, text, atts, **({"human": human} if getattr(ad, "steer_marks_human", False) else {}), **extra)
             if accepted:
                 self.clear_suggestion(tid)
         finally:
@@ -1557,6 +1911,13 @@ class Desk:
             if not t or (not qid and t["queue_paused"]):
                 return None
             q = self.store.queue(tid)
+            if self._cancelled_task(tid) and any(_follows_thread(x["data"]) for x in q):
+                # 已取消的子任务：别的对话的消息、回信、通知一律不送，丢掉（用户本人打进来的照旧）
+                for x in q:
+                    if _follows_thread(x["data"]):
+                        self.store.queue_remove(x["id"])
+                self._queue_event(tid)
+                q = self.store.queue(tid)
             head = next((x for x in q if qid is None or x["id"] == qid), None)
             if not head:
                 return None
@@ -1593,6 +1954,128 @@ class Desk:
                 self.store.update_thread(tid, touch=False, queue_paused=0)
                 self._queue_event(tid)
         return self._drain(tid)
+
+    # ---------- 重启后接着做被打断的那一轮（照 T3 Code 的 RestartContinuation） ----------
+    def _resume_enabled(self) -> bool:
+        """设置 → 聊天里的开关。没存过按默认（开）；设置文件坏了读不出来就当关着，不替用户做主。"""
+        try:
+            saved = json.loads((self.state / "desk-preferences.json").read_text("utf-8"))
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError, RecursionError):
+            return False
+        return isinstance(saved, dict) and saved.get("resume", "on") == "on"
+
+    def resume_interrupted(self) -> list[dict]:
+        """同桥启动、服务起来以后调一次：上次退出时还在跑、被退出打断的那一轮，自动发一条续跑消息接着做。
+        每个被打断的轮次只判一次，结果记在它的用户消息上（data.resume），以后重启不再判。返回这次发出的续跑消息。"""
+        enabled = self._resume_enabled()
+        with self.cond:
+            if self.closing:
+                return []
+            cut = self.store.cut_turns()
+            depth = {}
+            for src in cut:
+                n, t = 0, self.store.thread(src["thread_id"])
+                while t and t["parent_id"]:
+                    n, t = n + 1, self.store.thread(t["parent_id"])
+                depth[src["id"]] = n
+        # 子任务排在派它的对话前面：主对话接着做的时候，子任务已经改回「进行中」。其余按被打断的先后。
+        cut.sort(key=lambda src: -depth[src["id"]])
+        return [user for user in (self._resume_one(src, enabled) for src in cut) if user]
+
+    @staticmethod
+    def _resume_crashes(data) -> int:
+        """算上这一次，这一轮连着在意外退出时被打断了几次。正常退出（升级重启）不算。"""
+        before = data.get("resume_crashes") if data.get("resumed") else 0
+        return (before if type(before) is int else 0) + (data.get("cut") == "crash")
+
+    def _resume_blocked(self, src, t, enabled):
+        """调用方持有 cond。None：可以接着做；""：不接，也不用说；别的：不接，这句话留在对话里。"""
+        tid = src["thread_id"]
+        last = self.store.last_user(tid) if t else None
+        if not last or last["id"] != src["id"] or tid in self.running:
+            return ""   # 启动后用户已经先在这个对话里发了消息：不和用户抢
+        data = last["data"]
+        if not enabled or data.get("stop_requested"):
+            return ""   # 设置关着；或者是用户（派活的主对话）先点了停止，同桥才没的
+        if t["archived"]:
+            return "同桥重启前这一轮被打断了；对话已归档，没有自动接着做。"
+        asleep = t["snooze_until"]   # 到点的提醒要等读左栏时才清掉，这里自己比一下时间
+        if t["settled"] or (asleep is not None and (asleep == FOREVER or asleep > self.wall_clock())):
+            return "同桥重启前这一轮被打断了；对话已收起或设了稍后提醒，没有自动接着做。发一句「继续」就能接上。"
+        if data.get("compact"):
+            return "上次的压缩被同桥重启打断了，没有自动重做。"
+        if data.get("cut") == "waiting":
+            return "同桥重启前这一轮正等你确认，没有自动接着做。发一句「继续」就能接上。"
+        if self._resume_crashes(data) > MAX_RESUME_CRASHES:
+            return (f"这一轮已经连着 {self._resume_crashes(data)} 次在同桥意外退出时被打断，不再自动接着做。"
+                    "发一句「继续」就能接上。")
+        if last["provider"] != t["provider"] or t["provider"] not in self.adapters:
+            return "同桥重启前这一轮被打断了；这个对话用的工具已经变了，没有自动接着做。"
+        if not os.path.isdir(t["cwd"] or ""):
+            return f"同桥重启前这一轮被打断了；项目目录不在了（{t['cwd']}），没有自动接着做。"
+        if t["kind"] == "side" and not (self.store.provider_thread(tid, t["provider"]) or {}).get("native_id"):
+            # 旁聊第一问带着的主对话内容只在当时那一轮里，没存下来
+            return "同桥重启前这一问被打断了，没有自动接着做。请重新问一次。"
+        return None
+
+    def _resume_one(self, src, enabled):
+        tid = src["thread_id"]
+
+        def settle(state, note=""):
+            # 调用方持有 cond。判过就落库：同一轮只判这一次，之后重启、开关再打开都不会翻出来重做
+            self.store.settle_cut(src["id"], state)
+            if note:
+                self._notice(tid, note, src["provider"])
+
+        with self.cond:
+            if self.closing:
+                return None
+            t = self.store.thread(tid)
+            why = self._resume_blocked(src, t, enabled)
+            if why is not None:
+                return settle("skipped" if enabled else "off", why)
+            provider = t["provider"]
+        # 问工具装没装、登没登录可能要等一会儿，不能占着调度锁
+        try:
+            ok, reason = self._available(provider)
+            if ok and provider == "antigravity":
+                self._upgrade_agy(tid)
+        except Exception as e:
+            ok, reason = False, f"{type(e).__name__}: {e}"
+        with self.cond:
+            if self.closing:
+                return None
+            t = self.store.thread(tid)
+            why = self._resume_blocked(src, t, enabled)   # 查工具期间用户可能已经发了消息、归档了对话
+            if why is None and not ok:
+                why = f"同桥重启前这一轮被打断了，没有自动接着做：{reason}"
+            if why is not None:
+                return settle("skipped", why)
+            source = self.store.last_user(tid)["data"]   # 上面刚核对过：就是被打断的这一轮
+            data = {"resumed": True, "resume_of": src["id"]}
+            if self._resume_crashes(source):
+                data["resume_crashes"] = self._resume_crashes(source)
+            if isinstance(source.get("peer"), dict):
+                data["peer"] = source["peer"]   # 别的对话问的那一轮：接着做完，回答照常送回给它
+            # 子任务在自己的对话里接着做，做完照常通知派它的对话
+            task = self.store.reopen_task(tid) if t["kind"] == "delegate" else None
+            try:
+                user = self._start(tid, t, RESUME_TEXT, [], t["provider"], t["model"], t["mode"], data=data)
+            except Exception as e:
+                if task:
+                    self.store.finish_task(tid, task["was"])
+                    self._publish(task["parent_id"], "item", self.store.item(task["task_id"]))
+                return settle("skipped", f"同桥重启前这一轮被打断了，没能自动接着做：{e}")
+            if task:
+                self._publish(task["parent_id"], "item", self.store.item(task["task_id"]))
+            settle("sent")
+            if not t["queue_paused"] and any(not _follows_thread(q["data"]) for q in self.store.queue(tid)):
+                # 用户自己排着的消息先停住，等用户看过点「继续」；通知类的照常在这一轮做完后发（照 T3）
+                self.store.update_thread(tid, touch=False, queue_paused=1)
+                self._queue_event(tid)
+            return user
 
     @_writing
     def queue_now(self, tid: str, qid: str) -> dict:
@@ -1641,10 +2124,15 @@ class Desk:
                         self.store.queue_remove(q["id"])
                         self._queue_event(tid)
             t = self.store.thread(tid)
+            idle = tid not in self.running and not self.closing
             self._stop_one(tid, interrupts, clear=t and t["kind"] == "delegate")
         stopped = False
         for adapter, key in interrupts:
             stopped = adapter.interrupt(key) or stopped
+        if idle and not interrupts and self.background(tid):
+            stopped = self._release(tid)    # 没有一轮在跑：停的是后台还在跑的活（T3 Code 也是关进程清后台）
+            if stopped:
+                self._publish(tid, "background", {"tasks": []})
         return stopped
 
     def _stop_one(self, tid, interrupts, clear):
@@ -1654,6 +2142,12 @@ class Desk:
         if run:
             if self.closing and run.get("interrupt_sent"):
                 return True
+            if not self.closing and not run.get("stopping") and run.get("user"):
+                # 用户（或派活的主对话）点的停止先落库：万一同桥紧接着没了，重启后不能把这一轮当成被退出打断的接着做
+                try:
+                    self.store.update_item(run["user"], data={"stop_requested": True})
+                except KeyError:
+                    pass
             run["stopping"] = True
             if sink := run.get("sink"):
                 sink.cancelled.set()
@@ -1715,10 +2209,15 @@ class Desk:
             if first:
                 self.closing = True
                 self.cond.notify_all()
+                waiting = {slot["thread"] for slot in self.approvals.values() if not slot["event"].is_set()}
                 for slot in self.approvals.values():
                     slot["decision"] = "cancel"
                     slot["event"].set()
                 for tid in list(self.running):
+                    if not self.running[tid].get("stopping"):
+                        # 是同桥退出打断的，不是用户点的停止：记在这一轮上，下次启动接着做（resume_interrupted）。
+                        # 正等用户确认的那种另记，重启后不替用户接着做。
+                        self.running[tid]["cut"] = "waiting" if tid in waiting else "shutdown"
                     self.stop(tid)
             # 不能先等对话线程：它们可能正等卡住的子进程回复。
             for name, adapter in self.adapters.items():
@@ -1743,15 +2242,43 @@ class Desk:
                 pending.add("desk")
         return {"finished": sorted(active - pending), "timed_out": sorted(pending)}
 
-    def decide(self, rid: str, decision: str) -> None:
+    def decide(self, rid: str, decision: str, answers=None) -> None:
         with self.cond:
             slot = self.approvals.get(rid)
             if not slot or slot["event"].is_set():
                 raise KeyError("这个确认请求已经结束了")
             if decision not in ("accept", "acceptForSession", "decline", "cancel"):
                 raise ValueError("未知的选择")
+            questions = slot["req"].get("questions")
+            if questions and decision == "accept":
+                # 提问框：每个问题都要有答案，答案只能对着工具问的那些问题
+                asked = [q["question"] for q in questions]
+                if (not isinstance(answers, dict) or set(answers) != set(asked)
+                        or not all(isinstance(v, str) and v.strip() and len(v) <= 4000 for v in answers.values())):
+                    raise ValueError("每个问题都要选一个答案或自己写一个")
+                slot["answers"] = {q: answers[q].strip() for q in asked}
+            elif isinstance(slot["req"].get("plan"), str) and slot["req"]["plan"] and decision == "decline" and answers:
+                # 计划批准框：退回去接着改时可以带一段修改意见，别的决定都不带东西
+                note = answers.get("feedback") if isinstance(answers, dict) and set(answers) == {"feedback"} else None
+                if not isinstance(note, str) or len(note) > 4000:
+                    raise ValueError("修改意见要是一段不超过 4000 字的文字")
+                slot["answers"] = {"feedback": note.strip()} if note.strip() else {}
+            elif answers:
+                raise ValueError("这个确认不需要答案")
             slot["decision"] = decision
             slot["event"].set()
+
+    def plan_approved(self, tid: str, tier: str) -> bool:
+        """计划批准了，工具自己已经不在计划模式：这个对话记的权限档跟着改，免得进程空闲关掉后再打开又回到「先出计划」。
+        只改本来是「先出计划」的对话；不动长期权限档（那是页面的总设置，各管各的）。"""
+        with self.cond:
+            t = self.store.thread(tid)
+            if not t or t["mode"] != "plan" or tier not in ("ask", "edits"):
+                return False
+            tier = self._bounded(t, t["provider"], tier)     # 子对话的权限不能超过主对话
+            self.store.update_thread(tid, touch=False, mode=tier)
+            self._publish(tid, "mode", {"mode": tier})
+            return True
 
     # ---------- 一轮 ----------
     def _history(self, tid, provider, before, pt):
@@ -1772,6 +2299,7 @@ class Desk:
             if self.running[tid].get("stopping"):
                 sink.cancelled.set()
         error = None
+        unread = []     # 插进去了、工具却没读到就停下的话
         root = before = None
         ref = f"{tid}/{user['ordinal']}"
         try:
@@ -1805,6 +2333,11 @@ class Desk:
                     sink.reset_effort(effort)
                     effort = ""
             options = {"effort": effort} if effort else {}
+            if getattr(ad, "steer_marks_human", False) or getattr(ad, "turn_marks_human", False):
+                # 别的对话的消息、回信、子任务通知不是用户本人说的
+                options["human"] = not _follows_thread(user["data"])
+            if user["data"].get("wake") and getattr(ad, "keeps_process", False):
+                options["wake"] = True      # 这一轮不发消息，只把工具自己接着干的那段接住
             # Claude / ACP 用文字前缀交接，会遮住原生命令。延迟补交，不能把没发过的历史记为已读。
             # Codex 的历史通过独立 RPC 注入，不影响命令文本。
             raw_command = False
@@ -1832,9 +2365,15 @@ class Desk:
                 return  # 拍照期间点了停止，别再启动工具。结束快照仍在 finally 里拍。
             if native and token is not None:
                 sink.suggest = self._suggest_callback(tid, token, sink, text, atts)
+            said = text     # 交给工具的话：手机上发的另外带一段说明（能单独传的工具单独传，不能的接在后面）
+            context = "" if raw_command else _client_context(user["data"], text)
+            if context and getattr(ad, "takes_context", False):
+                options["context"] = context
+            elif context:
+                said = text + "\n\n<system-reminder>\n" + context + "\n</system-reminder>"
             try:
                 r = ad.run_turn(thread_id=tid, cwd=t["cwd"], native_id=native, model=model, mode=mode,
-                                history=hist, tools_used=tools, user_text=text, sink=sink,
+                                history=hist, tools_used=tools, user_text=said, sink=sink,
                                 mcp=self._session_mcp(tid, provider, sink), attachments=atts or [], **options)
             except Exception as e:  # 原会话找不到等：转成「新开会话 + 交接全部历史」再试一次
                 if native and _looks_like_missing_session(e):
@@ -1844,15 +2383,17 @@ class Desk:
             if r.get("error") == "resume_failed" and not sink.cancelled.is_set():
                 sink.usage = {}
                 sink.suggest = None
-                self._notice(tid, f"{handoff.NAMES[provider]} 的原会话找不到了，新开一个会话", provider)
+                # 驱动可以说明另开的原因（比如 DeepSeek Harness 的会话中途改不了权限）
+                self._notice(tid, r.get("restart") or f"{handoff.NAMES[provider]} 的原会话找不到了，新开一个会话", provider)
                 if raw_command:
                     deferred, pt = True, None
                 else:
                     hist, tools = self._history(tid, provider, user["ordinal"], None)
                 r = ad.run_turn(thread_id=tid, cwd=t["cwd"], native_id="", model=model, mode=mode,
-                                history=hist, tools_used=tools, user_text=text, sink=sink,
+                                history=hist, tools_used=tools, user_text=said, sink=sink,
                                 mcp=self._session_mcp(tid, provider, sink), attachments=atts or [], **options)
             error = r.get("error")
+            unread = [str(x) for x in r.get("unread") or []]
             if r.get("native_id") and r["native_id"] not in sink.secrets:
                 last = self.store.items(tid)[-1]["ordinal"]
                 if deferred:
@@ -1882,12 +2423,21 @@ class Desk:
             stopped = sink.cancelled.is_set() or bool(self.running.get(tid, {}).get("stopping"))
             if error and not (stopped and "interrupt" in str(error).lower()):
                 self._wake_event(tid)
-                it = self.store.add_item(tid, "error", (sink.mcp_error or sink.clean(str(error)))[:4000], None, provider, model)
+                cwd = (self.store.thread(tid) or {}).get("cwd") or ""
+                if cwd and not os.path.isdir(cwd):
+                    # 各家在不存在的目录里启动时报的错都不一样（例如 WinError 267「目录名称无效」），直接说清楚
+                    gone = (f"这个对话的项目目录不在了：{cwd}\n它可能被移走、改名或删除了（删除的话先看看回收站）。"
+                            "把它放回原处就能接着用，也可以给这个对话换一个文件夹。")
+                else:
+                    gone = ""
+                it = self.store.add_item(tid, "error", gone or (sink.mcp_error or sink.clean(str(error)))[:4000],
+                                         {"missing_cwd": cwd} if gone else None, provider, model)
                 self._publish(tid, "item", it)
             state = "stopped" if stopped else ("error" if error else "done")
             turn.update(state=state, ended=time.time())
+            cut = self.running.get(tid, {}).get("cut") if stopped else None   # 同桥退出时打断的（见 shutdown）
             try:   # 记在这一轮的用户消息上：界面据此显示「干了多久 / 你停下了」
-                self._publish(tid, "item", self.store.update_item(user["id"], data={"turn": turn}))
+                self._publish(tid, "item", self.store.update_item(user["id"], data={"turn": turn, **({"cut": cut} if cut else {})}))
             except KeyError:
                 pass
             with self.cond:
@@ -1898,14 +2448,25 @@ class Desk:
                     self.clear_suggestion(tid)
                 wake = self._complete_task(tid, "stopped" if run.get("stopping") else state,
                                            run.get("suppress_wake")) if t["kind"] == "delegate" else None
-                reply_to = self._peer_reply(tid, user, state)
+                # 被取消的子任务停下时不回信：它这一轮里问过它的兄弟子任务刚被一起停掉，
+                # 「对方这一轮被停下了」一送过去又把它们叫醒（2026-12-23 实测：一组停了 8 个，5 个又自己跑起来）
+                replies = [] if self._cancelled_task(tid) else self._peer_replies(
+                    tid, user, state, run.get("peer_sent") or {}, notified=wake)
                 self._publish(tid, "turn", {"state": state})
             if wake:
-                self._drain(wake)
-            if reply_to:
-                self._drain(reply_to)
-            if state == "done":
-                self._drain(tid)   # 停下或出错时不接着发，排队的停住，等用户点「继续」
+                self._drain(wake)   # 子任务做完的通知照旧：主对话正在忙就等它这一轮做完
+            for target, q in replies:   # 回信：对方空着就叫起来，正在忙就插进它当前这一轮
+                if not self._drain(target):
+                    self._nudge(target, q)
+            for missed in unread:
+                self._notice(tid, f"这句插话 {handoff.NAMES.get(provider, provider)} 还没读到就停下了，需要的话重发：{missed[:300]}",
+                             provider)
+            if state == "done" and (not user["data"].get("wake") or self._last_turn_done(tid, user)):
+                # 停下或出错时不接着发，排队的停住，等用户点「继续」。
+                # 工具自己接着干的那一轮结束时，要看上一轮是不是正常做完的：出过错停住的队列不能被它顺带发出去
+                self._drain(tid)
+            if tid not in self.running:
+                self._publish(tid, "background", {"tasks": self.background(tid)})
 
     # ---------- 导入已有对话 ----------
     @_writing
@@ -1932,11 +2493,28 @@ class Desk:
 
 
 PEER_HOPS = 6   # 两个对话之间连着来回几次（中间用户没说话）就停下，免得两个 AI 没完没了
+PEER_FAMILY_HOPS = 20   # 同一个主对话下面（主对话、子任务、孙任务之间）放宽到这么多次（2026-12-23 用户同意）
+
+
+# 用户在手机上发的消息，交给工具时另外带上这一段（不进记录、不进交接的历史）。没有它，工具以为用户
+# 还坐在电脑前：做好的文件只报一个电脑上的路径、让用户「去某某文件夹看」，手机上打不开。
+PHONE_CONTEXT = ("用户这条消息是在手机上的同桥里发的：用户此刻看不到电脑屏幕，也打不开电脑上的文件夹。"
+                 "要把文件给用户（做好的成品、截图、日志、安装包等），在回复里把文件的完整路径写成 Markdown 链接，"
+                 "例如 [报告.pdf](C:\\项目\\报告.pdf)：用户在手机上点一下就会下载到手机并打开。"
+                 "图片可以用 ![说明](完整路径) 直接显示在对话里。不要让用户去电脑上的某个文件夹里找，也不用提起这段说明。")
+
+
+def _client_context(data, text="") -> str:
+    """这条消息要另外告诉工具的事：现在只有「是在手机上发的」。原样发给工具的命令（/开头）不带，免得命令变了样。"""
+    if (data or {}).get("client") != "phone" or str(text).lstrip().startswith("/"):
+        return ""
+    return PHONE_CONTEXT
 
 
 def _follows_thread(data) -> bool:
-    """子任务通知、别的对话发来的消息和回信：发出时跟随这个对话当前的工具设置。"""
-    return bool(data.get("delegated") or data.get("peer") or data.get("peer_reply"))
+    """子任务通知、别的对话发来的消息和回信、重启后的续跑：不是用户本人说的，发出时跟随这个对话当前的工具设置。"""
+    return bool(data.get("delegated") or data.get("peer") or data.get("peer_reply") or data.get("wake")
+                or data.get("resumed"))
 
 
 def _looks_like_missing_session(e: Exception) -> bool:

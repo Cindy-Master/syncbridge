@@ -25,14 +25,17 @@ from pathlib import Path
 
 from . import quota, usage
 from .core import App, UserError
-from .desk import checkpoints, connect, local_links, tool_prefs, vcs
+from .desk import checkpoints, connect, local_links, projects, tool_prefs, vcs
 from .desk.project_scripts import ProjectScripts
 from .desk.tool_api import bind_browser, check_browser_url, supports_browser
 from .desk.tools_config import ToolsConfig
 from .engine import EngineError
+from .mobile import Mobile, MobileError
 
 UI = Path(__file__).resolve().parent / "ui" / "index.html"
 DESK_UI = Path(__file__).resolve().parent / "ui" / "desk.html"
+# 手机端一条消息最多 48 MiB（sb/mobile.py 和安卓端 Proto.java 的 MESSAGE_LIMIT），给请求头留出余量
+MOBILE_FILE_LIMIT = 40 * 1024 * 1024
 TERMINAL_POSTS = {"desk/terminal_open", "desk/terminal_write", "desk/terminal_resize", "desk/terminal_close"}
 TERMINAL_WRITE_LIMIT = 64 * 1024
 
@@ -42,8 +45,8 @@ $f = New-Object System.Windows.Forms.Form
 $f.TopMost = $true; $f.ShowInTaskbar = $false; $f.Opacity = 0; $f.StartPosition = 'CenterScreen'
 $f.Show(); $f.Activate()
 $d = New-Object System.Windows.Forms.FolderBrowserDialog
-$d.Description = '选择要同步的文件夹'
-$d.ShowNewFolderButton = $false
+$d.Description = '选择文件夹（需要的话可以点「新建文件夹」）'
+$d.ShowNewFolderButton = $true
 $r = $d.ShowDialog($f)
 $f.Close()
 if ($r -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write($d.SelectedPath) }
@@ -100,7 +103,7 @@ def _terminal_size(cols, rows):
     return cols, rows
 
 
-def _desk_send(desk, body):
+def _desk_send(desk, body, client=None):
     tid, text = body.get("thread", ""), body.get("text", "")
     provider, composer = body.get("provider", ""), body.get("composer")
     files = body.get("attachments") or []
@@ -120,7 +123,8 @@ def _desk_send(desk, body):
     if not command:
         return {"item": desk.send(tid, text, provider, body.get("model") or "", body.get("mode") or "default",
                                   files, "queue" if body.get("follow") == "queue" else "steer", composer,
-                                  effort=body.get("effort"), effort_reset=body.get("effort_reset") is True)}
+                                  effort=body.get("effort"), effort_reset=body.get("effort_reset") is True,
+                                  client=client)}
     if files and command[0] != "model":
         raise ValueError("内置命令不能带附件")
     name, arg = command
@@ -137,10 +141,13 @@ def _desk_send(desk, body):
 
 
 # 每个地址只接收声明过的字段。文件选择也只传状态列表中的编号。
-_CHAT_DEFAULTS = {"follow": "queue", "sendKey": "enter", "theme": "system"}
+# 工具还在跑时再发消息，默认插进这一轮：手上这一步做完就读到，和各家自己的命令行一样。
+# mode 是长期记住的权限档：空着表示每个对话各记各的；选了就所有对话都用它，直到用户再改。
+# resume：同桥重启后，接着做被打断的那一轮（on / off）。默认开，和 T3 Code 的 continueThreadsAfterServerUpdate 一致。
+_CHAT_DEFAULTS = {"follow": "steer", "sendKey": "enter", "theme": "system", "mode": "", "resume": "on"}
 _SETTINGS = {
     "about": {}, "tools": {}, "preferences": {}, "connect": {}, "connect_login": {"tool": str},
-    "connect_one": {"tool": str}, "connect_logout": {"tool": str},
+    "connect_one": {"tool": str}, "connect_logout": {"tool": str}, "connect_config": {"tool": str},
     "connect_prefs": {"tool": str, "enabled": bool, "exe": str, "model": str, "effort": str},
     "save_preferences": {"keys": dict, "tools": str, **dict.fromkeys(_CHAT_DEFAULTS, str)},
     "open_web": {"url": str},
@@ -266,6 +273,10 @@ def _preferences(data):
         raise ValueError("请选择发送键")
     if data["theme"] not in ("light", "dark", "system"):
         raise ValueError("请选择主题")
+    if data["mode"] not in ("", "default", "ask", "edits", "auto", "full"):
+        raise ValueError("请选择权限")
+    if data["resume"] not in ("on", "off"):
+        raise ValueError("请选择重启后要不要接着做")
     keys = data.get("keys")
     if not isinstance(keys, dict) or not keys.keys() <= _KEYS.keys():
         raise ValueError("不认识这个命令")
@@ -293,7 +304,13 @@ class _DeskSettings:
     def handle(self, action, b):
         schema = _SETTINGS[action]
         if action == "save_preferences" and isinstance(b, dict):
-            b = {**_CHAT_DEFAULTS, **b}
+            # 旧页面（升级前打开的、手机上没刷新的）不知道新加的项：没带的沿用已存的，不能把它们冲回默认
+            try:
+                saved = json.loads((self.app.env.state / "desk-preferences.json").read_text("utf-8"))
+                kept = {k: saved[k] for k in _CHAT_DEFAULTS if isinstance(saved, dict) and isinstance(saved.get(k), str)}
+            except (OSError, ValueError, RecursionError):
+                kept = {}
+            b = {**_CHAT_DEFAULTS, **kept, **b}
         if (not isinstance(b, dict) or b.keys() != schema.keys()
                 or any(type(b[k]) is not kind for k, kind in schema.items())):
             raise UserError("参数不对，项目和工作区只能由后台根据对话确定")
@@ -327,14 +344,16 @@ class _DeskSettings:
                 return prefs
         if action == "about":
             return {"version": _version(), "state": str(env.state)}
-        if action == "connect":   # 工具接入页：三家装没装、登没登录
+        if action == "connect":   # 工具接入页：各家装没装、登没登录
             return {"tools": connect.status()}
-        if action in ("connect_one", "connect_logout", "connect_prefs"):
+        if action in ("connect_one", "connect_logout", "connect_prefs", "connect_config"):
             try:
                 if action == "connect_one":   # 一家一家查，页面先画出卡片，查好一家填一家
                     return connect.check(b["tool"])
                 if action == "connect_logout":
                     return connect.logout(b["tool"])
+                if action == "connect_config":   # DeepSeek Harness 的模型写在它自己的配置里
+                    return connect.reveal_config(b["tool"])
                 return tool_prefs.save(b["tool"], enabled=b["enabled"], exe=b["exe"], model=b["model"], effort=b["effort"])
             except ValueError as e:
                 raise UserError(str(e)) from None
@@ -399,6 +418,9 @@ class _DeskSettings:
             return {"ok": True}
         return self.scripts.run_action(tid, cwd, b["name"])
 
+
+# 手机端的绑定和开关，只给电脑上的页面用。
+_MOBILE = {"mobile/config": {"url": str, "on": bool}, "mobile/add": {}, "mobile/cancel": {}, "mobile/remove": {"dev": str}}
 
 # 参数按白名单接收。多模型只认新建流程已经保存的对话编号。
 _SIDEBAR_POST = {
@@ -510,6 +532,67 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     raise
                 self.close_connection = True
 
+        def _android_update(self, apk):
+            """手机自己更新用：android/build.py --publish 放进数据目录的最新安装包和它的版本号。"""
+            folder = app.env.state / "android-update"
+            try:
+                meta = json.loads((folder / "app.json").read_text("utf-8"))
+                if not isinstance(meta, dict) or type(meta.get("versionCode")) is not int:
+                    raise ValueError
+            except (OSError, ValueError):
+                return self._json({"versionCode": 0})
+            if not apk:
+                return self._json({k: meta.get(k) for k in ("versionCode", "versionName", "size", "sha256")})
+            try:
+                data = (folder / "app.apk").read_bytes()
+            except OSError:
+                return self._json({"error": "安装包不见了"}, 404)
+            return self._send(200, data, "application/vnd.android.package-archive")
+
+        def _local_file(self, q):
+            """对话里提到的本机文件：手机上点了就下载到手机，对话里的 ![图](路径) 也从这里取图。
+            只读文件内容，不在电脑上打开、不执行。网页、SVG 这类文件按附件发，加上禁止执行脚本的限制。"""
+            thread = app.desk.store.thread(q.get("thread", [""])[0])
+            if not thread:
+                return self._json({"error": "没有这个对话"}, 404)
+            try:
+                d = local_links.downloadable(q.get("href", [""])[0], thread["cwd"])
+                size = os.path.getsize(d["path"])
+            except local_links.LinkError as e:
+                return self._json({"error": str(e)}, 400)
+            except OSError as e:
+                return self._json({"error": f"读不了这个文件：{e.strerror or e}"}, 400)
+            if self.headers.get("X-SB-Mobile") and size > MOBILE_FILE_LIMIT:
+                return self._json({"error": f"这个文件有 {size / 1048576:.0f} MB，手机上一次最多下 "
+                                            f"{MOBILE_FILE_LIMIT // 1048576} MB"}, 413)
+            import mimetypes
+            ctype = mimetypes.guess_type(d["name"])[0] or "application/octet-stream"
+            try:
+                f = open(d["path"], "rb")
+            except OSError as e:
+                return self._json({"error": f"读不了这个文件：{e.strerror or e}"}, 400)
+            with f:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(d["name"]))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                try:
+                    self.end_headers()
+                    left = size
+                    while left > 0:
+                        chunk = f.read(min(left, 1 << 20))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+                except OSError as e:
+                    if not _is_disconnect(e):
+                        raise
+                    self.close_connection = True
+
         def _json(self, obj, code: int = 200):
             self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
@@ -521,6 +604,11 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
             origin = self.headers.get("Origin")
             return self.client_address[0] == "127.0.0.1" and (
                 origin is None or origin.lower() == "http://" + self.headers["Host"].lower())
+
+        def _local_page(self):
+            # 绑定手机等于交出整台电脑的操作权：只认电脑上的页面，不认手机和对话里的 AI。
+            return (self._terminal_origin_ok() and self.headers.get("X-SB-Thread") is None
+                    and self.headers.get("X-SB-Mobile") is None)
 
         def _client_disconnected(self):
             # 页面切走时尽早退订。窥看连接，不消耗下一条 HTTP 请求。
@@ -632,11 +720,16 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     return self._send(200, (app.env.state / "ghost-folder.png").read_bytes(), "image/png")
                 # 图片缩略图由 <img> 加载，浏览器不会带自定义请求头：只有这一个接口允许把口令放在地址里
                 header_ok = self.headers.get("X-SB-Token") == token
-                query_ok = u.path == "/api/desk/attachment" and secrets.compare_digest(q.get("t", [""])[0], token)
+                query_ok = (u.path in ("/api/desk/attachment", "/api/desk/local-file")
+                            and secrets.compare_digest(q.get("t", [""])[0], token))
                 if not (header_ok or query_ok):
                     return self._json({"error": "页面已过期，请刷新"}, 403)
                 if u.path == "/api/state":
                     return self._json(app.state())
+                if u.path == "/api/mobile":
+                    if not self._local_page():
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    return self._json(mobile().view())
                 if u.path == "/api/usage/quota":
                     # ThreadingHTTPServer 每个连接单独处理，查询时不持有 app.lock。
                     result = quota.quotas(app)
@@ -735,7 +828,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     return self._json({"threads": app.desk.store.search(q.get("q", [""])[0])})
                 if u.path == "/api/desk/thread":
                     try:
-                        return self._json(app.desk.thread_view(q.get("id", [""])[0]))
+                        tail = q.get("tail", ["0"])[0]
+                        return self._json(app.desk.thread_view(q.get("id", [""])[0], int(tail) if tail.isdigit() else 0))
                     except KeyError:
                         return self._json({"error": "没有这个对话"}, 404)
                 if u.path == "/api/desk/events":
@@ -750,6 +844,10 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                         return self._json({"error": "不是对话台的附件"}, 404)
                     import mimetypes
                     return self._send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
+                if u.path == "/api/desk/local-file":
+                    return self._local_file(q)
+                if u.path in ("/api/app/android", "/api/app/android.apk"):
+                    return self._android_update(u.path.endswith(".apk"))
                 if u.path == "/api/desk/native":
                     return self._json({"sessions": app.desk_native(q.get("cwd", [""])[0])})
                 if u.path == "/api/context-preview":
@@ -817,6 +915,16 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                         raise UserError("找不到指定的服务或对话") from None
                     except (ValueError, OSError, RuntimeError) as e:
                         raise UserError(str(e)) from None
+                elif act in _MOBILE:
+                    if not self._local_page():
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    schema = _MOBILE[act]
+                    if not isinstance(b, dict) or b.keys() != schema.keys() or any(type(b[k]) is not t for k, t in schema.items()):
+                        raise UserError("参数不对")
+                    try:
+                        out = getattr(mobile(), act[7:].replace("config", "configure"))(**b)
+                    except MobileError as e:
+                        raise UserError(str(e)) from None
                 elif act == "usage/quota_access":
                     if (not self._terminal_origin_ok() or self.headers.get("X-SB-Thread") is not None):
                         return self._json({"error": "只接受本机页面操作"}, 403)
@@ -854,6 +962,30 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                     app.set_option(b.get("key", ""), b.get("value"))
                 elif act == "merge":
                     app.merge_now(b.get("app", ""))
+                elif act == "desk/new_project":   # 新对话窗口里：在选好的上级目录下按名字新建项目文件夹
+                    # 会在磁盘上建文件夹：只认用户在本机页面上点的，不认对话里带 X-SB-Thread 发来的
+                    if not self._terminal_origin_ok() or self.headers.get("X-SB-Thread") is not None:
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    if not isinstance(b, dict) or set(b) != {"parent", "name"} or not all(isinstance(b[k], str) for k in b):
+                        raise UserError("参数不对：要上级目录和项目名")
+                    try:
+                        out.update(projects.create(b["parent"], b["name"]))
+                    except ValueError as e:
+                        raise UserError(str(e)) from None
+                elif act == "desk/move":      # 换项目文件夹；空对话就是选项目
+                    if self.headers.get("X-SB-Thread") is not None:     # 对话里的工具不能替用户换
+                        return self._json({"error": "只接受页面操作"}, 403)
+                    try:
+                        out["thread"] = app.desk.move(str(b.get("thread", "")), str(b.get("cwd", "")))
+                    except (KeyError, ValueError) as e:
+                        raise UserError(str(e).strip("'")) from None
+                elif act == "desk/scratch":   # 不放进项目：建一个临时文件夹
+                    if not self._terminal_origin_ok() or self.headers.get("X-SB-Thread") is not None:
+                        return self._json({"error": "只接受本机页面操作"}, 403)
+                    try:
+                        out["path"] = app.desk.scratch()
+                    except ValueError as e:
+                        raise UserError(str(e)) from None
                 elif act == "desk/create":
                     cwd = _project_directory(b.get("cwd"))
                     try:
@@ -888,7 +1020,8 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                         raise UserError(str(e).strip("'")) from None
                 elif act == "desk/send":
                     try:
-                        out.update(_desk_send(app.desk, b))
+                        # 手机端的请求由手机中转那一头代发，带着 X-SB-Mobile（sb/mobile.py）
+                        out.update(_desk_send(app.desk, b, "phone" if self.headers.get("X-SB-Mobile") else None))
                     except (ValueError, KeyError) as e:
                         raise UserError(str(e).strip("'")) from None
                 elif act in ("desk/rewind", "desk/rewind_undo"):
@@ -900,11 +1033,16 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                             out.update(app.desk.rewind_undo(tid, b.get("undo", "")))
                     except (ValueError, KeyError, RuntimeError) as e:
                         raise UserError(str(e).strip("'")) from None
+                elif act == "desk/fork":
+                    try:
+                        out["thread"] = app.desk.fork(b.get("thread", ""), b.get("item", ""))
+                    except (ValueError, KeyError, RuntimeError) as e:
+                        raise UserError(str(e).strip("'")) from None
                 elif act == "desk/stop":
                     out["stopped"] = app.desk.stop(b.get("thread", ""))
                 elif act == "desk/decide":
                     try:
-                        app.desk.decide(b.get("id", ""), b.get("decision", ""))
+                        app.desk.decide(b.get("id", ""), b.get("decision", ""), b.get("answers"))
                     except (ValueError, KeyError) as e:
                         raise UserError(str(e).strip("'")) from None
                 elif act in ("desk/queue_now", "desk/queue_remove", "desk/resume"):
@@ -977,8 +1115,22 @@ def make_server(app: App, port: int) -> ThreadingHTTPServer:
                 traceback.print_exc()
                 return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    made = []
+
+    def mobile():
+        # 用到才创建：只提供对话库的嵌入方没有数据目录，也用不到手机端。
+        if not made:
+            made.append(Mobile(app.env.state, port, token, lambda: (getattr(app, "cfg", None) or {}).get("relay", {}).get("token", ""),
+                               lambda: getattr(app, "_desk", None), getattr(app, "say", lambda *_: None)))
+        return made[0]
+
+    class Server(ThreadingHTTPServer):
+        mobile = property(lambda self: mobile())
+
+    srv = Server(("127.0.0.1", port), H)
     port = srv.server_port
+    if isinstance(app, App):
+        app.desk_port = port   # 重启后续跑不经页面请求，对话台要自己知道页面服务的端口
     settings = _DeskSettings(app, port)
     existing = vars(app).get("_desk") or vars(app).get("desk")
     if existing is not None:

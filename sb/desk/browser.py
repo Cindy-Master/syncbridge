@@ -68,6 +68,10 @@ def _desktop(endpoint, args, end):
             raise PermissionError("桌面浏览器拒绝口令")
         if response.status == 504:
             raise TimeoutError("浏览器操作超时")
+        if response.status == 422:
+            problem = json.loads(response.read(_LIMIT))
+            if problem.get("code") in ("PROBLEM", "EMPTY_SCREENSHOT"):   # 我们自己写死的说明，不带网页内容
+                raise BrowserError(str(problem.get("error"))[:300])
         if response.status != 200:
             raise BrowserError(f"桌面浏览器操作失败 HTTP {response.status}")
         raw = response.read(_LIMIT + 1)
@@ -273,7 +277,10 @@ class _Edge:
                         functionDeclaration=_PAGE, arguments=[{"value": dict(op=op, **args)}], returnByValue=True)
         if "exceptionDetails" in out:
             raise BrowserError("页面操作失败，请检查选择器")
-        return out["result"].get("value")
+        value = out["result"].get("value")
+        if isinstance(value, dict) and value.get("error"):
+            raise BrowserError(value["error"])
+        return value
 
     def perform(self, op, args, end):
         def pause():
@@ -283,8 +290,10 @@ class _Edge:
         if op == "navigate":
             url = _url(args["url"], (self.port, self.desk_port), self.lab)
             nav = self.call("Page.navigate", url=url)
-            if nav.get("errorText") or nav.get("isDownload"):
-                raise BrowserError("网页无法打开")
+            if nav.get("isDownload"):
+                raise BrowserError("这个网址是下载文件，浏览器工具不下载")
+            if reason := nav.get("errorText"):
+                raise BrowserError("网页打不开：" + (reason if re.fullmatch(r"net::[A-Z_]+", reason) else "未知原因"))
             while nav.get("loaderId") and self.frame()["loaderId"] != nav["loaderId"]:
                 pause()
             while not self.page("ready"):
@@ -292,8 +301,21 @@ class _Edge:
             return self.url()
         if op == "current_url":
             return self.url()
-        if op == "get_text":
-            return self.page(op)
+        if op in ("get_text", "snapshot", "scroll"):
+            return self.page(op, **args)
+        if op == "back":
+            history = self.call("Page.getNavigationHistory")
+            index = history["currentIndex"] - 1
+            if index < 0 or history["entries"][index]["url"] == "about:blank":
+                raise BrowserError("没有上一页")
+            entry = history["entries"][index]
+            _url(entry["url"], (self.port, self.desk_port), self.lab)
+            self.call("Page.navigateToHistoryEntry", entryId=entry["id"])
+            while self.call("Page.getNavigationHistory")["currentIndex"] != index:
+                pause()
+            while not self.page("ready"):
+                pause()
+            return self.url()
         if op == "screenshot":
             return self.call("Page.captureScreenshot", format="png")["data"]
         if op == "wait_for":
@@ -301,14 +323,16 @@ class _Edge:
                 pause()
             return True
         params = self.page(op, **args)
-        if not params:
-            raise BrowserError("元素不存在、不可操作或按键不受支持")
         if op == "click":
             for event in ("mousePressed", "mouseReleased"):
                 self.call("Input.dispatchMouseEvent", type=event, **params)
         elif op == "type":
             self.call("Input.insertText", text=args["text"])
+            pause()
+            return self.page("typed", **args)
         elif op == "press":
+            bits = {"alt": 1, "control": 2, "shift": 8}
+            params["modifiers"] = sum(bits[m] for m in params["modifiers"])
             self.call("Input.dispatchKeyEvent", type="keyDown", **params)
             params["text"] = ""
             self.call("Input.dispatchKeyEvent", type="keyUp", **params)
@@ -386,8 +410,22 @@ class Browser:
     def current_url(self) -> str:
         return self._run("current_url")
 
-    def get_text(self) -> str:
-        return self._run("get_text")
+    def get_text(self, offset=0) -> str:
+        got = self._run("get_text", offset=offset)
+        end = offset + len(got["text"])
+        return got["text"] + (f"\n……（网页共 {got['total']} 字，用 offset={end} 接着读）" if end < got["total"] else "")
+
+    def snapshot(self) -> str:
+        return self._run("snapshot") or "页面上没有可以点或填的元素。"
+
+    def scroll(self, direction="down", selector=None) -> str:
+        got = self._run("scroll", direction=direction, **({"selector": selector} if selector else {}))
+        at, end = got["at"], got["end"]
+        where = "，这里没有可滚动的内容" if not end else "，已经到底了" if at >= end - 1 else "，在最上面" if at <= 0 else ""
+        return f"现在在 {at} / {end} 像素{where}"
+
+    def back(self) -> str:
+        return self._run("back")
 
     def screenshot(self) -> bytes:
         return _png(self._run("screenshot"))
@@ -399,10 +437,13 @@ class Browser:
             return self._run("click", selector=selector)
         raise ValueError("请指定 CSS 选择器或一对坐标")
 
-    def type(self, selector: str, text: str):
-        if not isinstance(selector, str) or not selector or not isinstance(text, str):
-            raise ValueError("请指定选择器和文字")
-        return self._run("type", selector=selector, text=text)
+    def type(self, selector=None, text=None):
+        if not (selector is None or isinstance(selector, str) and selector) or not isinstance(text, str):
+            raise ValueError("请指定文字，选择器可以不填")
+        got = self._run("type", text=text, **({"selector": selector} if selector else {}))
+        return {"same": f"已填入 {len(text)} 字，核对一致",
+                "different": f"发出了 {len(text)} 字，但输入框里的内容对不上（网页可能改了格式或限制了长度），请截图确认"
+                }.get(got, f"发出了 {len(text)} 字，这个编辑器读不出内容、没法核对，请截图确认")
 
     def press(self, key: str):
         if not isinstance(key, str) or not key:

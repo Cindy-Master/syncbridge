@@ -92,9 +92,9 @@ def _codex_read(proc):
             if reply.get("id") != seq or "method" in reply:
                 continue
             if "error" in reply:
-                code = _obj(reply["error"]).get("code")
+                code = _obj(reply["error"]).get("code")      # 不带它的原话：里面可能有账号信息
                 detail = f" {code}" if type(code) is int else ""
-                raise RuntimeError(f"Codex {method} 失败（JSON-RPC{detail}）")
+                raise _RpcFailed(f"Codex {method} 失败（JSON-RPC{detail}）", code)
             if isinstance(reply.get("result"), dict):
                 return reply["result"]
             raise ValueError
@@ -103,7 +103,20 @@ def _codex_read(proc):
     request(1, "initialize", {"clientInfo": {"name": "syncbridge-desk", "version": "1"},
                               "capabilities": {"experimentalApi": True}})
     send({"method": "initialized"})
-    return request(2, "account/rateLimits/read", None)
+    try:
+        return request(2, "account/rateLimits/read", None)
+    except _RpcFailed as exc:
+        # -32603 是 Codex 那头向服务器取额度时临时出错（2026-12-22 实测：隔几分钟再查就好了），再试一次
+        if exc.code != -32603:
+            raise
+        time.sleep(1)
+        return request(3, "account/rateLimits/read", None)
+
+
+class _RpcFailed(RuntimeError):
+    def __init__(self, text, code):
+        super().__init__(text)
+        self.code = code
 
 
 def codex_quota():
@@ -381,6 +394,8 @@ def claude_quota(state=None):
     try:
         import asyncio
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ResultMessage
+        from .desk.providers import quiet_sdk
+        quiet_sdk()   # 查额度也是经 SDK 启动 Claude，一样别弹黑框
     except ImportError:
         return _failure("没装 Claude Agent SDK")
     cwd = (Path(state) if state else Env().state) / "claude-usage"
@@ -450,12 +465,27 @@ def read_claude_rate_limit(*, state_dir=None):
     return result
 
 
+_GOOD = {}      # 每家最近一次查到的额度：这次没查到时先给它，写明是多久前的
+
+
 def _cached(state, provider, read):
+    """查到了留 5 分钟；没查到只留 30 秒（下一次刷新就重查），有上次查到的就先给上次的。
+    原来没查到也留 5 分钟：Codex 偶尔一次临时出错，就一直挂着「失败」。"""
     key = (state, provider)
     until, result = _CACHE.get(key, (0, None))
     if time.monotonic() >= until:
-        result = read()
-        _CACHE[key] = (time.monotonic() + 300, result)
+        fresh = read()
+        if fresh.get("windows") or not fresh.get("reason"):
+            _GOOD[key] = (time.time(), fresh)
+            result, keep = fresh, 300
+        elif key in _GOOD and time.time() - _GOOD[key][0] < 6 * 3600:
+            at, good = _GOOD[key]
+            minutes = max(1, round((time.time() - at) / 60))
+            result = {**good, "reason": f"这次没查到（{fresh['reason']}），下面是 {minutes} 分钟前查到的"}
+            keep = 30
+        else:
+            result, keep = fresh, 30
+        _CACHE[key] = (time.monotonic() + keep, result)
     return deepcopy(result)
 
 
