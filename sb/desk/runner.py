@@ -1603,6 +1603,14 @@ class Desk:
         row = self.store.task(tid, task_id, deliver=True)
         if row["status"] == "working":
             row.pop("result")
+        elif row.get("delivered"):
+            # 结果交给派它的对话了：照 T3，再空闲一会儿就在 Codex 那头归档它的会话（再发消息时续接会先恢复）
+            child = self.store.thread(row["child_id"])
+            later = getattr(self.adapters.get(child["provider"] if child else ""), "unload_later", None)
+            native = (self.store.provider_thread(row["child_id"], child["provider"]) or {}).get("native_id") \
+                if child and callable(later) else ""
+            if native and row["child_id"] not in self.running:
+                later(row["child_id"], native, archive=True)
         return row
 
     @_writing

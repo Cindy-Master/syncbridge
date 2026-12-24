@@ -1818,6 +1818,9 @@ def _exe_gone(rpc) -> bool:
     return isinstance(exe, str) and not os.path.exists(exe)
 
 
+_CODEX_IDLE_UNLOAD = 120     # 空闲多久从共用的 Codex 进程里卸下。T3 Code 也是两分钟（DEFAULT_IDLE_TIMEOUT_MS）
+
+
 class _RpcError(RuntimeError):
     def __init__(self, name, error):
         self.code = error.get("code")
@@ -2173,6 +2176,8 @@ class CodexAdapter(_RpcAdapter):
         self._refused: dict[str, tuple] = {}    # 对话编号 → (什么时候提醒过后台有活, 当时的那组设置)
         self._swap_ok = False               # 用户确认过了：后台有活也换进程
         self.commands_version = 0
+        self._idle: dict[str, tuple] = {}   # 对话编号 → (计时器, Codex 会话编号, 到点时归档还是只卸下)
+        self._idle_lock = threading.Lock()
 
     def commands(self):
         result = self._desk_rpc().call("skills/list", {"cwds": []}, timeout=30) or {}
@@ -2815,16 +2820,93 @@ class CodexAdapter(_RpcAdapter):
         st = {"sink": sink, "done": threading.Event(), "error": None, "turn_id": None, "app_thread": thread_id,
               "agents": {}, "summaries": {}, "replies": set(), "spawned": set(), "wake": wake}
         self._runs[thread_id] = st      # 从这里起，点停止就找得到这一轮
+        self._cancel_unload(thread_id)  # 又有一轮了：不卸
+        result = None
         try:
             if wake:
-                return self._wake_turn(st, native_id, mode)
-            return self._send_turn(st, thread_id=thread_id, cwd=cwd, native_id=native_id, model=model, mode=mode,
-                                   history=history, tools_used=tools_used, user_text=user_text, sink=sink, mcp=mcp,
-                                   attachments=attachments, compact=compact, effort=effort, human=human,
-                                   context=context)
+                result = self._wake_turn(st, native_id, mode)
+            else:
+                result = self._send_turn(st, thread_id=thread_id, cwd=cwd, native_id=native_id, model=model, mode=mode,
+                                         history=history, tools_used=tools_used, user_text=user_text, sink=sink, mcp=mcp,
+                                         attachments=attachments, compact=compact, effort=effort, human=human,
+                                         context=context)
+            return result
         finally:
             if self._runs.get(thread_id) is st:
                 del self._runs[thread_id]
+            native = (result or {}).get("native_id") or native_id
+            if native:
+                self.unload_later(thread_id, native)
+
+    # ---------- 空闲的会话从共用进程里卸下（照 T3 Code 的 ProviderSessionManager.unloadIdleThread） ----------
+    # 所有 Codex 对话共用一个 app-server。原来一个会话加载进去就一直挂着，到同桥重启才卸；
+    # T3 是空闲 2 分钟（DEFAULT_IDLE_TIMEOUT_MS）就卸，还在跑、有后台命令或子代理的不卸；
+    # 子任务的结果交给主对话以后，到点时在 Codex 那头归档（再发消息时续接会先恢复）。
+    def unload_later(self, thread_id, native_id=None, archive=False, delay=None):
+        with self._idle_lock:
+            old = self._idle.pop(thread_id, None)
+            if old:
+                old[0].cancel()
+            native = native_id or (old[1] if old else None)
+            if not native or self._shutdown:
+                return
+            archive = archive or bool(old and old[2] and old[1] == native)
+            timer = threading.Timer(_CODEX_IDLE_UNLOAD if delay is None else delay, self._unload_idle,
+                                    args=(thread_id, native, archive))
+            timer.daemon = True
+            self._idle[thread_id] = (timer, native, archive)
+            timer.start()
+
+    def _cancel_unload(self, thread_id):
+        with self._idle_lock:
+            old = self._idle.pop(thread_id, None)
+            if old:
+                old[0].cancel()
+
+    def _still_working(self, thread_id):
+        """还在跑，或者后台还有命令、子代理：不卸（卸了会把后台的命令一起停掉）。"""
+        if thread_id in self._runs or any(st.get("app_thread") == thread_id for st in list(self._turns.values())):
+            return True
+        held = self._held_for(thread_id)
+        if held is None or not _alive(held.rpc):
+            return False
+        with self._hold:
+            return bool(held.commands) or any(child != held.native and turn for child, turn in held.turns.items())
+
+    def _unload_idle(self, thread_id, native, archive):
+        with self._idle_lock:
+            now = self._idle.get(thread_id)
+            if not now or now[1] != native or now[2] != archive:
+                return      # 被新的一轮或新的安排换掉了
+            del self._idle[thread_id]
+        if self._still_working(thread_id):
+            self.unload_later(thread_id, native, archive)
+            return
+        rpc = self._rpc
+        if self._shutdown or rpc is None or not _alive(rpc):
+            return
+        try:
+            rpc.call("thread/archive" if archive else "thread/unsubscribe", {"threadId": native}, timeout=10)
+        except Exception:
+            pass    # 老版本没有这个方法、会话已经不在：都不用管
+
+    def _resume(self, rpc, params):
+        """续接。照 T3（CodexAdapterV2.resumeNativeThread）：归档过的先 thread/unarchive；
+        正在卸下（「thread … is closing」）就稍等再续接，最多等 3 秒。"""
+        unarchived = False
+        for attempt in range(31):
+            try:
+                return rpc.call("thread/resume", params) or {}
+            except RuntimeError as exc:
+                text = str(exc).lower()
+                if not unarchived and re.search(r"session \S+ is archived|codex unarchive", text):
+                    unarchived = True
+                    rpc.call("thread/unarchive", {"threadId": params["threadId"]})
+                    continue
+                if "is closing" in text and attempt < 30:
+                    time.sleep(0.1)
+                    continue
+                raise
 
     def _wake_turn(self, st, native_id, mode):
         """调度器开来接的一轮（它自己又开始干活了，或者后台的活有了结果）：不发用户的消息，把两轮之间先记下的和
@@ -2915,7 +2997,7 @@ class CodexAdapter(_RpcAdapter):
                 params = {"threadId": native_id, "excludeTurns": True, **thread_permissions}
                 if config:
                     params["config"] = config
-                resumed = rpc.call("thread/resume", params) or {}
+                resumed = self._resume(rpc, params)
             except RuntimeError as e:
                 if "active writer" in str(e).lower():
                     # 会话还在，只是别的程序（比如 Codex 桌面版）正开着写它。另开会话会把对话分成两份，宁可停下说清楚。
