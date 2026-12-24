@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 同桥安卓端。权限只有这些：联网、扫码用的相机、通知、后台保持连接、指纹或锁屏密码验证、更新自己（安装应用）。 -->
+<!-- 同桥安卓端。权限只有这些：联网、看手机有没有网、扫码用的相机、通知、后台保持连接、指纹或锁屏密码验证、更新自己（安装应用）。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.syncbridge.mobile">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 只用来分清「手机没网」和「连不上中转」，并在网络断了、换了时马上重连；不读取网络名称等信息 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
