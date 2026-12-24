@@ -309,11 +309,14 @@ class Remote:
             self.cfg = json.loads(self.path.read_text("utf-8"))
         except (OSError, ValueError):
             self.cfg = {}
+        if not isinstance(self.cfg, dict):
+            self.cfg = {}
         if self.cfg.get("psk"):
             try:
                 self._connect(_protect(base64.b64decode(self.cfg["psk"]), decrypt=True))
-            except (OSError, ValueError):
-                self.cfg = {}           # 密钥解不开（换过 Windows 账号）：当作没绑定，重新绑
+            except (OSError, ValueError, KeyError, TypeError):
+                # 密钥解不开（换过 Windows 账号）或文件缺了东西：当作没绑定，重新绑。同桥照常启动
+                self.cfg, self.link = {}, None
 
     def _save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
