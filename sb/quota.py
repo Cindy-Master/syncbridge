@@ -170,7 +170,11 @@ def codex_quota():
 
 _AGY_WINDOWS = {"5h": "5 小时", "weekly": "每周"}
 _AGY_UPDATE = "请将 Antigravity 更新到 1.5.22 或更高版本"
-_AGY_UNSAFE = "agy 可能新建了空对话，已停止此版本的额度查询"
+_AGY_UNSAFE = "agy 查额度时新建了空对话，已停止此版本的额度查询（agy 更新后会再试）"
+_AGY_TIMEOUT = 45       # 版本、对话列表、usage 一共。原来和 Codex 一样 20 秒：agy 升级后第一次启动常常不够
+_AGY_CHECK = 15         # usage 之后再数一遍空对话，单独给时间：usage 超时了也要把这一步做完
+_AGY_RETRY = 300        # 上次没核对完，隔这么久再试
+_AGY_TRIES = 2          # 连着这么多次没核对完就停下，等用户把开关关掉再打开
 
 
 def _agy_json(data):
@@ -271,37 +275,95 @@ def _untitled(exe, deadline):
     return ids
 
 
+_AGY_GUARD = "agy-quota-check"
+_AGY_STATES = ("checking", "unfinished", "created")
+
+
+def _agy_guard(path):
+    """上次查额度留下的标记：哪个 agy 版本、查到哪一步、为什么停、几点、连着几次没查完。没有标记返回 None。
+    旧版只写版本号，不记原因：当作「查到一半没有结束」。"""
+    try:
+        raw = path.read_text("utf-8")
+        at = path.stat().st_mtime
+    except OSError:
+        return None
+    try:
+        data = _obj(json.loads(raw))
+    except (ValueError, RecursionError):
+        data = {}
+    if (not isinstance(data.get("version"), str) or data.get("state") not in _AGY_STATES
+            or not _number(data.get("at")) or type(data.get("tries")) is not int):
+        return {"version": raw.strip(), "state": "unfinished", "why": "查到一半没有结束", "at": at, "tries": 1}
+    if data["state"] == "checking":         # 查的时候同桥退出了，没来得及写下结果
+        data = {**data, "state": "unfinished", "why": "查到一半没有结束"}
+    return {**data, "why": data.get("why") if isinstance(data.get("why"), str) else ""}
+
+
+def _agy_mark(path, version, state, tries, why=""):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"version": version, "state": state, "why": why, "at": time.time(), "tries": tries},
+                              ensure_ascii=False), "utf-8")
+    tmp.replace(path)
+
+
+def _agy_reset(state):
+    """用户把开关重新打开：没查完的标记清掉，下次刷新重查。真建过空对话的照旧停着，等 agy 换版本。"""
+    path = Path(state) / _AGY_GUARD
+    mark = _agy_guard(path)
+    if mark and mark["state"] != "created":
+        path.unlink(missing_ok=True)
+
+
 def _antigravity(state):
     local = os.environ.get("LOCALAPPDATA")
     if not local or not Path(local).is_absolute():
         return _failure("找不到本机 agy.exe")
     exe = Path(local) / "agy" / "bin" / "agy.exe"
-    deadline = time.monotonic() + _TIMEOUT
+    deadline = time.monotonic() + _AGY_TIMEOUT
     try:
         version = re.search(r"(?<!\d)(\d{1,6})\.(\d{1,6})\.(\d{1,6})\b", _agy_run(exe, deadline, "--version"))
         if not version:
             return _failure("无法确认 agy 版本，需 1.5.22 或更高版本")
         if tuple(map(int, version.groups())) < (1, 5, 22):
             return _failure(_AGY_UPDATE)
-        # 未能完成事后核对也保留标记，防止下次刷新重复制造会话。
-        guard = state / "agy-quota-check"
-        if guard.exists() and guard.read_bytes() == version[0].encode():
+        # 查之前留标记、查完核对没多出空对话才删：同桥中途退出，下次也知道上次没查完。
+        # 原来没核对完一律当作「可能新建了空对话」，这个版本永远不再查（2026-12-24 升级 agy 后第一次查超时，就一直停着）。
+        # 现在分开：真看到多出空对话才停到 agy 换版本；没核对完的隔 5 分钟再试，连着两次没核对完才停，开关关掉再打开就重试。
+        guard = state / _AGY_GUARD
+        mark = _agy_guard(guard)
+        if mark and mark["version"] != version[0]:
+            mark = None                     # agy 换了版本，重新来
+        if mark and mark["state"] == "created":
             return _failure(_AGY_UNSAFE)
+        tries = mark["tries"] if mark else 0
+        if mark:
+            why = mark["why"] or "查到一半没有结束"
+            if tries >= _AGY_TRIES:
+                return _failure(f"连着 {tries} 次没查完（{why}），已停止此版本的额度查询；把这个开关关掉再打开就会重试")
+            wait = mark["at"] + _AGY_RETRY - time.time()
+            if wait > 0:
+                return _failure(f"上次没查完（{why}），{max(1, -(-int(wait) // 60))} 分钟后再试")
         before = _untitled(exe, deadline)
-        guard.write_text(version[0], "utf-8")
+        _agy_mark(guard, version[0], "checking", tries + 1)
         try:
-            result = parse_agy_usage(_agy_run(exe, deadline - 2, "usage", "--json"))
+            result = parse_agy_usage(_agy_run(exe, deadline, "usage", "--json"))
         except subprocess.TimeoutExpired:
             result = _failure("Antigravity 额度查询超时")
         except RuntimeError as exc:
             result = _failure(str(exc))
         except OSError:
             result = _failure("无法运行 agy usage")
+        if result.get("reason") == _AGY_UNSAFE:          # usage 回的就是一个新对话
+            _agy_mark(guard, version[0], "created", tries + 1)
+            return result
         try:
-            added = _untitled(exe, deadline) - before
+            added = _untitled(exe, time.monotonic() + _AGY_CHECK) - before
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            return _failure("未能完成 agy 空对话核对，已停止此版本的额度查询")
-        if added or result.get("reason") == _AGY_UNSAFE:
+            why = "，".join(filter(None, [result.get("reason"), "之后没能核对有没有多出空对话"]))
+            _agy_mark(guard, version[0], "unfinished", tries + 1, why)
+            return _failure(f"这次没查完（{why}），{_AGY_RETRY // 60} 分钟后再试")
+        if added:
+            _agy_mark(guard, version[0], "created", tries + 1)
             return _failure(_AGY_UNSAFE)
         guard.unlink()
         return result
@@ -512,6 +574,8 @@ def configure(app, on):
         except Exception:
             app.cfg["quota_access"] = old
             raise
+        if on:
+            _agy_reset(app.env.state)
         _CACHE.pop((app.env.state, "antigravity"), None)
 
 
