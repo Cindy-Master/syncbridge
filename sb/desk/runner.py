@@ -1496,11 +1496,21 @@ class Desk:
         items = self.store.items(tid)
         asked = [i for i in items if i["kind"] == "user" and i["ordinal"] >= user["ordinal"]
                  and isinstance(i["data"].get("peer"), dict) and (i["id"] == user["id"] or i["data"].get("steer"))]
-        return [r for r in (self._peer_reply(tid, ask, state, items) for ask in asked
-                            if sent.get(ask["data"]["peer"].get("from"), 0) < ask["created"]
-                            and ask["data"]["peer"].get("from") != notified) if r]
+        # 同一个对方这一轮发来好几条（开头一条，中途又插进来几条）：只送一份，从它最早那条之后算起，
+        # 后面几条的回答都在里面。原来一条一份，内容大段重叠，2026-12-24 同一份交接报告送到了 3 遍，
+        # 对方的 AI 又写了两条「重复送达，没有新内容」，全挤在用户的聊天框里。
+        # 来回次数记这几条里最大的，免得算少了。
+        first, hops = {}, {}
+        for ask in asked:
+            src = ask["data"]["peer"].get("from")
+            if sent.get(src, 0) >= ask["created"] or src == notified:
+                continue
+            first.setdefault(src, ask)
+            hop = ask["data"]["peer"].get("hop")
+            hops[src] = max(hops.get(src, 0), hop if isinstance(hop, int) else 0)
+        return [r for r in (self._peer_reply(tid, ask, state, items, hops[src]) for src, ask in first.items()) if r]
 
-    def _peer_reply(self, tid, user, state, items):
+    def _peer_reply(self, tid, user, state, items, hop=None):
         peer = user["data"]["peer"]
         src = self.store.thread(peer.get("from", ""))
         if not src or src["archived"] or self._cancelled_task(src["id"]):
@@ -1514,7 +1524,8 @@ class Desk:
             answer = {"error": "对方这一轮出错了", "stopped": "对方这一轮被停下了"}[state] + ("。已有的回答：\n" + answer if answer else "。")
         title = me.get("title") or "（未命名）"
         message = f"【对话「{title}」（编号 {tid}）的回信】\n" + (answer or "（对方没有文字回答）")
-        q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title, "hop": peer.get("hop", 0)}},
+        q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title,
+                                                                     "hop": peer.get("hop", 0) if hop is None else hop}},
                                  src["provider"], src["model"], src["mode"])
         # 在这边标一行：这段回答是写给对方的，送过去了（原来看着跟普通回答一样，像是没回对方，2026-12-23 用户问）
         self._notice(tid, f"上面的回答已作为回信送给「{src['title'] or '（未命名）'}」")
