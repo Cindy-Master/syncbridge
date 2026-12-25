@@ -1429,7 +1429,8 @@ class Desk:
             title = me["title"] or "（未命名）"
             message = (f"【来自对话「{title}」（编号 {tid}）的消息】\n{text}\n\n"
                        "（这是另一个对话里的 AI 发来的。你答完后，回答会自动送回给它；"
-                       "已经用 peer_send 单独回过它的话，就不再自动送。）")
+                       "已经用 peer_send 单独回过它的话，就不再自动送。这一轮在用户的聊天框里只折成一行，"
+                       "要让用户看到的进度、结论、要用户拍板的事，用 tell_user 发给用户，那样不会送给对方。）")
             run = self.running.get(tid)
             if run is not None:     # 这一轮单独回过谁：轮末就不再把整轮回答当回信送给它
                 run.setdefault("peer_sent", {})[to] = time.time()
@@ -1446,6 +1447,23 @@ class Desk:
                 "paused": "对方的排队暂停着，用户点「继续」后才会处理。"}[status]
         return {"to": to, "title": target["title"], "status": status, "hop": hop,
                 "next": note + "答完会把回答送回来并叫醒你，不用轮询；没别的事就结束这一轮。"}
+
+    @_writing
+    def tell_user(self, tid, text):
+        """把一段话单独显示给用户：聊天框里照常显示、不折叠，也不当回信送给别的对话。
+        别的对话发来消息的那一轮，回答会自动送回给对方，用户那边只折成一行；那一轮里要给用户看的话走这里。
+        2026-12-24 用户提：主对话回子任务的话挤在自己的聊天框里，看着看着就找不到给自己的回答了。"""
+        text = (text or "").strip()
+        if not text or len(text) > 60000:
+            raise ValueError("要说的话不能为空或超过 60000 个字")
+        with self.cond:
+            self._check_open()
+            t = self._active_thread(tid)
+            run = self.running.get(tid) or {}
+            item = self.store.add_item(tid, "assistant", text, {"to_user": True},
+                                       run.get("provider") or t["provider"], run.get("model") or t["model"])
+        self._publish(tid, "item", item)
+        return {"shown": True, "next": "已经显示给用户了，不会送给别的对话。"}
 
     def _peer_target(self, tid, to):
         """发消息的对象：对话编号，或子任务编号。子任务、孙任务只认同一个主对话下的；已取消的不收。调用方持有 cond。"""
@@ -1516,9 +1534,9 @@ class Desk:
         if not src or src["archived"] or self._cancelled_task(src["id"]):
             return None
         me = self.store.thread(tid) or {}
-        texts = [i["text"] for i in items       # 子代理说的话不算：那是它们自己干活的过程
+        texts = [i["text"] for i in items       # 子代理说的话不算：那是它们自己干活的过程；用 tell_user 写给用户的也不算
                  if i["kind"] == "assistant" and i["ordinal"] > user["ordinal"] and (i["text"] or "").strip()
-                 and not i["data"].get("subagent")]
+                 and not i["data"].get("subagent") and not i["data"].get("to_user")]
         answer = "\n\n".join(texts).strip()[-20000:]
         if state != "done":
             answer = {"error": "对方这一轮出错了", "stopped": "对方这一轮被停下了"}[state] + ("。已有的回答：\n" + answer if answer else "。")

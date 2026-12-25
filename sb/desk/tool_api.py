@@ -211,7 +211,7 @@ def dispatch(desk, tid, name, args):
             return (read if name == "thread_read" else search)(desk.store, tid, **args)
     action = {"delegate_capabilities": desk.delegate_capabilities, "delegate_task": desk.delegate_task,
               "task_cancel": desk.task_cancel, "task_status": desk.task_status,
-              "peers_list": desk.peers, "peer_send": desk.peer_send}[name]
+              "peers_list": desk.peers, "peer_send": desk.peer_send, "tell_user": desk.tell_user}[name]
     return action(tid, **args)
 
 

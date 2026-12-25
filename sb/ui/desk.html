@@ -133,6 +133,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .row.me .bub{max-width:82%;background:var(--me);border-radius:18px;padding:10px 16px;white-space:pre-wrap;word-break:break-word}
 .row.ai .bub{width:100%;white-space:pre-wrap;word-break:break-word;line-height:1.75}
 .who{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--faint);margin:18px 0 -6px}
+.who .told{color:var(--accent);border:1px solid currentColor;border-radius:999px;padding:0 6px;line-height:16px}
 .pi{display:inline-flex;align-items:center;gap:5px}
 .tool{margin:4px 0;border-radius:9px;font-size:13px;color:var(--sub)}
 .tool summary{cursor:pointer;padding:4px 8px;display:flex;gap:8px;align-items:center;list-style:none;border-radius:8px}
@@ -2825,7 +2826,10 @@ function hideTool(i, mode){
   if (!isTool(i) || needsAttention(i)) return false;
   return mode === "hidden" || mode === "zen" || (mode === "successful" && i.status === "done" && !i.data?.exit_code);
 }
+// 调用 tell_user 的那一行命令：它写的话已经单独显示出来了，命令本身不再占一行（出错的照常显示）
+const toldCall = i => isTool(i) && i.status === "done" && /syncbridge/.test(i.data?.tool || "") && /tell_user$/.test(i.data?.tool || "");
 function visibleItems(list, busy, mode){
+  list = list.filter(i => !toldCall(i));
   if (mode === "line" || mode === "expanded") return list;
   if (mode !== "zen") return list.filter(i => !hideTool(i,mode));
   // 每次用户开口都是一道分界。最后一段要等本轮真正结束才能确定哪条是答复。
@@ -2836,7 +2840,7 @@ function visibleItems(list, busy, mode){
       if (answer) keep.add(answer);
       answer = null;
       keep.add(i);
-    } else if (needsAttention(i) || i.data?.tasks) keep.add(i);     // 任务清单在极简模式里也留着
+    } else if (needsAttention(i) || i.data?.tasks || i.data?.to_user) keep.add(i);     // 任务清单、写给你的话在极简模式里也留着
     else if (!i.data?.subagent && i.kind === "assistant" && i.status === "done" && i.text?.trim()) answer = i;
   }
   if (!busy && answer) keep.add(answer);
@@ -2868,7 +2872,7 @@ function dur(sec){
 function lastAi(turn){ for (let k = turn.items.length - 1; k >= 0; k--) if (turn.items[k].kind === "assistant") return k; return -1; }
 function plan(turn, live){
   if (live || !turn.user || !findBar.hidden) return null;
-  const xs = turn.items, keep = new Set(xs.filter(i => i.steps || needsAttention(i) || i.kind === "notice" || i.kind === "user").map(i => i.id));
+  const xs = turn.items, keep = new Set(xs.filter(i => i.steps || needsAttention(i) || i.kind === "notice" || i.kind === "user" || i.data?.to_user).map(i => i.id));
   const tk = lastAi(turn);
   if (tk >= 0){
     keep.add(xs[tk].id);
@@ -3677,8 +3681,10 @@ function node(i, showWho = true, side = false){
       atts.length ? h("div", {class: "att"}, ...atts.map(a => a.kind === "image" ? h("img", {src: url(a) + "&t=" + TOKEN, alt: a.name, title: a.name}) : h("a", {href: "#", title: a.path}, "📄 " + a.name))) : null),
       side || i.data?.steer ? null : h("button", {class:"ghost rewind", onclick:() => askRewind(i)}, "从这里重来"));
   }
+  // 用 tell_user 单独写给你的（别的对话发来消息的那一轮里，要你看、要你拍板的话）：总带着名字和「写给你」
   if (i.kind === "assistant") return h("div", {"data-id": i.id},
-    showWho ? h("div", {class: "who"}, h("span", {class: "pi"}, picon(i.provider), NAMES[i.provider] || i.provider), i.model ? " · " + i.model : "", i.data?.imported ? " · 导入" : "") : null,
+    showWho || i.data?.to_user ? h("div", {class: "who"}, h("span", {class: "pi"}, picon(i.provider), NAMES[i.provider] || i.provider), i.model ? " · " + i.model : "", i.data?.imported ? " · 导入" : "",
+      i.data?.to_user ? h("span", {class: "told"}, "写给你") : null) : null,
     h("div", {class: "row ai"}, h("div", {class: "bub md"}, i.text ? md(i.text) : (i.status === "running" ? "…" : ""))));
   if (i.kind === "command" || i.kind === "file_change"){
     const d = i.data || {}; const label = i.kind === "command" ? (d.command || i.text) : ((d.paths || []).join("、") || i.text);
