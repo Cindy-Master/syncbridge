@@ -1523,7 +1523,10 @@ class Desk:
         if state != "done":
             answer = {"error": "对方这一轮出错了", "stopped": "对方这一轮被停下了"}[state] + ("。已有的回答：\n" + answer if answer else "。")
         title = me.get("title") or "（未命名）"
-        message = f"【对话「{title}」（编号 {tid}）的回信】\n" + (answer or "（对方没有文字回答）")
+        # 末尾说清楚：回信不会再自动回信，这一轮写的话对方收不到。原来没说，收信的 AI 以为照样会送过去，
+        # 2026-12-24 写给对方的追加指示只留在了用户的聊天框里，对方一直不知道
+        message = (f"【对话「{title}」（编号 {tid}）的回信】\n" + (answer or "（对方没有文字回答）")
+                   + "\n\n（这是对方的回信。你这一轮写的话不会送给它，要回它、给它新的指示，就用 peer_send 发。）")
         q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title,
                                                                      "hop": peer.get("hop", 0) if hop is None else hop}},
                                  src["provider"], src["model"], src["mode"])
