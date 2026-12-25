@@ -67,10 +67,18 @@ public class MainActivity extends Activity implements Hub.Watcher {
     private WebView web;
     private TextView banner;
     // 打开时先挡在页面前面：连电脑、取页面这几秒原来是一整片白屏。页面画出对话列表后叫 SBNative.ready() 收起
+    // 上面是一张分步清单：手机网络 → 中转服务器 → 电脑 → 打开对话台，卡在哪一行一眼看得出
     private LinearLayout loading;
-    private TextView loadingText;
+    private Checklist steps;
+    private LinearLayout actions;
     private LinearLayout lock;
-    private boolean loaded, asking;
+    private boolean asking, started;
+    private boolean watching;           // 页面说了它自己会提示连接情况（新版页面）：原生横幅就不叠在上面
+    private long pageAt;                // 开始取页面的时刻（开机后的毫秒数）
+    // 首页取到没有、没取到之后什么时候再取，都记在这本账上；opening 是这一次要打开的对话（没取到重取时还要）
+    private final Steps.Home home = new Steps.Home();
+    private String opening;
+    private String bannerText, pushed;  // 横幅上现在的字、上次告诉页面的连接情况：没变就不重设
     private String wanted;
     private ValueCallback<Uri[]> chooser;
     private final Map<Integer, String> bodies = new ConcurrentHashMap<>();
@@ -106,17 +114,41 @@ public class MainActivity extends Activity implements Hub.Watcher {
         name.setTextColor(fore);
         name.setTextSize(24);
         name.setGravity(Gravity.CENTER);
+        name.setPadding(0, 0, 0, dp(22));
         loading.addView(name);
-        android.widget.ProgressBar spin = new android.widget.ProgressBar(this);
-        spin.setIndeterminate(true);
-        spin.setPadding(0, dp(20), 0, dp(14));
-        loading.addView(spin, new LinearLayout.LayoutParams(dp(64), dp(98)));
-        loadingText = new TextView(this);
-        loadingText.setText("正在连接电脑…");
-        loadingText.setTextColor(night ? Color.rgb(160, 160, 170) : Color.rgb(110, 110, 120));
-        loadingText.setTextSize(14);
-        loadingText.setGravity(Gravity.CENTER);
-        loading.addView(loadingText);
+        steps = new Checklist(this, Steps.OPENING, night);
+        // 清单不随屏幕拉得太宽：横过来、平板上也是手机竖屏那么宽
+        android.util.DisplayMetrics screen = getResources().getDisplayMetrics();
+        loading.addView(steps, new LinearLayout.LayoutParams(
+                Math.min(dp(320), Math.min(screen.widthPixels, screen.heightPixels) - dp(64)), ViewGroup.LayoutParams.WRAP_CONTENT));
+        actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER);
+        actions.setPadding(0, dp(14), 0, 0);
+        Button probe = new Button(this);
+        probe.setText("重新检测");
+        probe.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Link link = Hub.link();
+                if (link != null) link.probe();
+                else Hub.start(MainActivity.this);
+                if (home.error != null) open(Hub.state, true);      // 连着、只是页面没取到：不等自动再取的间隔，这就取
+                Toast.makeText(MainActivity.this, "正在重新检测…", Toast.LENGTH_SHORT).show();
+            }
+        });
+        actions.addView(probe, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button settings = new Button(this);
+        settings.setText("手机设置");
+        settings.setOnClickListener(new View.OnClickListener() {      // 连不上时页面出不来，从这里也能进手机设置、解除绑定
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+            }
+        });
+        actions.addView(settings, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        actions.setVisibility(View.INVISIBLE);      // 先占着位置：出现时清单不跳
+        loading.addView(actions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(loading, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         banner = new TextView(this);
         banner.setTextColor(fore);
@@ -125,13 +157,27 @@ public class MainActivity extends Activity implements Hub.Watcher {
         banner.setTextSize(14);
         int pad = dp(10);
         banner.setPadding(pad, pad, pad, pad);
-        banner.setOnClickListener(new View.OnClickListener() {      // 连不上时页面出不来，从这里也能进手机设置、解除绑定
+        banner.setVisibility(View.GONE);
+        banner.setOnClickListener(new View.OnClickListener() {      // 页面还在但连接断了：从这里进手机设置，看连接情况、解除绑定
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, SettingsActivity.class));
             }
         });
         root.addView(banner, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+        // 横幅不压在页面上（底下正好是输入框）：它多高，页面就让出多高。量好高度后再改，不在排版中途改
+        banner.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                final int height = b - t;
+                banner.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (banner.getVisibility() == View.VISIBLE) lift(height);
+                    }
+                });
+            }
+        });
         lock = new LinearLayout(this);
         lock.setOrientation(LinearLayout.VERTICAL);
         lock.setGravity(Gravity.CENTER);
@@ -219,32 +265,140 @@ public class MainActivity extends Activity implements Hub.Watcher {
                     }).show();
             return;
         }
-        String text = state == Link.ONLINE ? null : state == Link.PC_OFFLINE ? "电脑上的同桥没在运行，或者没打开手机端"
-                : state == Link.ERROR ? "连不上服务器，正在重试…" : "正在连接电脑…";
-        banner.setVisibility(text == null ? View.GONE : View.VISIBLE);
-        if (text != null) banner.setText(text + "\n点这里打开手机设置");
-        if (loading.getVisibility() == View.VISIBLE) loadingText.setText(text == null ? "正在打开对话台…" : text);
         if (state == Link.ONLINE) Updater.check(this, false);       // 连上电脑就问一次有没有新版本
-        if (state == Link.ONLINE && (!loaded || reload)) {
-            loaded = true;
-            reload = false;
-            showLoading("正在打开对话台…");
-            web.loadUrl(ORIGIN + "/" + (wanted == null ? "" : "?thread=" + Uri.encode(wanted)));
-            wanted = null;
+        open(state, false);
+        render(Hub.health);
+    }
+
+    /**
+     * 该取页面了就取：刚连上、有人要求重新载入、或者上次没取到（隔一阵再取，越隔越久，见 Steps.Home）。
+     * force：用户点了「重新检测」，不等那个间隔。
+     */
+    private void open(int state, boolean force) {
+        long now = SystemClock.elapsedRealtime();
+        if (!home.due(state, reload, force, now)) return;
+        home.begin(now);
+        reload = false;
+        pageAt = now;
+        pushed = null;
+        showLoading();
+        web.loadUrl(ORIGIN + "/" + (wanted == null ? "" : "?thread=" + Uri.encode(wanted)));
+        opening = wanted;
+        wanted = null;
+    }
+
+    /**
+     * 首页没取到（在取页面的线程上叫，mine 是那一次的序号）。不把一页错误文字亮给人看：回到分步清单，第四行写原因；
+     * 账上记成没取过，连接还在或者再连上时会自动重新取，不用去手机设置里点「重新载入页面」。
+     * 账只在界面线程上动。这里先排上队再把空页交回去，所以一定排在这张空页「加载完成」的回调前面。
+     */
+    private WebResourceResponse homeFailed(final int mine, final String why) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                // 过期的回报不认：后面已经又取过一次了，那一次也许已经取到、页面正显示着
+                if (web == null || !home.failed(mine, why, SystemClock.elapsedRealtime())) return;
+                if (wanted == null) wanted = opening;       // 那次要打开的对话，重取时还要
+                showLoading();
+                render(Hub.health);
+            }
+        });
+        return plain(503, "");
+    }
+
+    /**
+     * 连接的细情况变了。页面只由 state() 加载，这里只管把话说清楚，并告诉页面。
+     * 不用传进来的那份：它是排着队到界面线程的，可能已经不是最新的了。
+     */
+    @Override
+    public void health(Link.Health health) {
+        if (web == null) return;
+        render(Hub.health);
+        push(Hub.health);
+    }
+
+    /** 把清单（打开画面还在时）和横幅（页面已经出来后）照这份连接情况写一遍。 */
+    private void render(Link.Health h) {
+        if (web == null) return;
+        int state = Hub.state;
+        if (h != null && h.state != state) h = null;        // 细情况还没跟上粗状态：先只按粗状态说，不拿旧原因配新状态
+        String step = h == null ? "" : h.step, why = h == null ? "" : h.why;
+        long relay = h == null ? -1 : h.relayMs, host = h == null ? -1 : h.hostMs, waiting = h == null ? 0 : h.waitingMs;
+        if (loading.getVisibility() == View.VISIBLE) {
+            long waited = h == null || h.since <= 0 ? -1 : System.currentTimeMillis() - h.since;
+            long now = SystemClock.elapsedRealtime(), page = home.loaded && pageAt > 0 ? now - pageAt : -1;
+            String failed = home.error;
+            steps.show(Steps.opening(state, step, why, relay, waited, page, failed, home.left(now)));
+            actions.setVisibility(Steps.help(state, waited, page, failed != null) ? View.VISIBLE : View.INVISIBLE);
+            banner(null);       // 清单已经把话说了，不再叠一条横幅
+        } else {
+            banner(Steps.banner(watching, state, step, why, host, relay, waiting));
         }
     }
+
+    private void banner(String text) {
+        if (text == null ? bannerText == null : text.equals(bannerText)) return;       // 每秒都会来：字没变就不动，免得闪
+        bannerText = text;
+        banner.setVisibility(text == null ? View.GONE : View.VISIBLE);
+        if (text == null) {
+            lift(0);
+            return;
+        }
+        boolean thin = text.indexOf('\n') < 0;      // 只有一行的是「很慢」：细一点，少挡页面
+        int pad = dp(thin ? 4 : 10);
+        banner.setTextSize(thin ? 12 : 14);
+        banner.setPadding(dp(10), pad, dp(10), pad);
+        banner.setText(text);
+    }
+
+    /** 页面从底下让出这么高（像素）给横幅。 */
+    private void lift(int height) {
+        if (web == null) return;
+        FrameLayout.LayoutParams at = (FrameLayout.LayoutParams) web.getLayoutParams();
+        if (at.bottomMargin == height) return;
+        at.bottomMargin = height;
+        web.setLayoutParams(at);
+    }
+
+    /** 告诉页面现在的连接情况（页面上的连接指示靠它）。和上次一样就不说。 */
+    private void push(Link.Health health) {
+        if (web == null || !home.loaded || health == null) return;
+        String json = health.json();
+        if (json.equals(pushed)) return;
+        pushed = json;
+        web.evaluateJavascript("window.__sbHealth&&__sbHealth(" + json + ")", null);
+    }
+
+    /** 开着的时候定时看一眼：打开画面每秒走一次秒数；页面出来后两秒一次，够发现「等回应等了很久」。 */
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            if (web == null || !started) return;
+            if (home.error != null) open(Hub.state, false);     // 页面没取到：到时候了就再取
+            Link.Health now = Hub.now();
+            render(now);
+            push(now);
+            web.postDelayed(this, loading.getVisibility() == View.VISIBLE ? 1000 : 2000);
+        }
+    };
 
     private final Runnable hideLoading = new Runnable() {
         @Override
         public void run() {
             loading.setVisibility(View.GONE);
+            render(Hub.health);
         }
     };
 
-    private void showLoading(String text) {
+    private void showLoading() {
         web.removeCallbacks(hideLoading);
-        loadingText.setText(text);
         loading.setVisibility(View.VISIBLE);
+    }
+
+    /** 请求没成时告诉页面的那句话：断在哪一段就说哪一段。现问通道，不用上次报上来的那份。 */
+    private static String lost() {
+        Link.Health h = Hub.now();
+        return h == null ? Steps.LOST : Steps.failure(h.state, h.why);
     }
 
     void unpair() {
@@ -275,7 +429,39 @@ public class MainActivity extends Activity implements Hub.Watcher {
                 public void fail() {
                     js("__sbErr(" + id + ")");
                 }
+
+                /** 这条请求走到哪了：中转收下了、电脑收到了。页面发消息时靠它显示进度。 */
+                @Override
+                public void stage(String stage) {
+                    js("window.__sbStage&&__sbStage(" + id + "," + Json.quote(stage) + ")");
+                }
             }));
+        }
+
+        /** 现在的连接情况（JSON）。还没有就是 null。 */
+        @JavascriptInterface
+        public String health() {
+            Link.Health h = Hub.now();
+            return h == null ? "null" : h.json();
+        }
+
+        /** 页面说它自己会提示连接情况（给 sbLink.onhealth 赋了回调），或者不再提示了。 */
+        @JavascriptInterface
+        public void watching(final boolean on) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    watching = on;
+                    render(Hub.health);
+                }
+            });
+        }
+
+        /** 页面上点了「重新检测」。 */
+        @JavascriptInterface
+        public void probe() {
+            Link link = Hub.link();
+            if (link != null) link.probe();
         }
 
         @JavascriptInterface
@@ -313,7 +499,7 @@ public class MainActivity extends Activity implements Hub.Watcher {
         public void download(final int id, String path, final String name) {
             Link link = Hub.link();
             if (link == null || path == null || !path.startsWith("/api/desk/local-file?")) {
-                js("__sbDl(" + id + ",false," + Json.quote("和电脑的连接断了") + ")");
+                js("__sbDl(" + id + ",false," + Json.quote(lost()) + ")");
                 return;
             }
             link.request("GET", path, new byte[0], new Link.Reply() {
@@ -336,7 +522,7 @@ public class MainActivity extends Activity implements Hub.Watcher {
 
                 @Override
                 public void fail() {
-                    js("__sbDl(" + id + ",false," + Json.quote("和电脑的连接断了") + ")");
+                    js("__sbDl(" + id + ",false," + Json.quote(lost()) + ")");
                 }
             });
         }
@@ -432,11 +618,14 @@ public class MainActivity extends Activity implements Hub.Watcher {
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
             bodies.clear();
             calls.clear();
+            watching = false;       // 新页面要自己重新说；旧版页面不会说，横幅照旧由这边显示
         }
 
         /** 页面文件到了。新页面会自己说画好了（SBNative.ready）；旧版电脑上的页面不会说，就现在收起。最多等 10 秒。 */
         @Override
         public void onPageFinished(WebView view, String url) {
+            pushed = null;      // 新页面还没听过连接情况：下一次照说，不因为「和上次一样」省掉
+            if (home.error != null) return;     // 到的是首页没取到时垫的那张空页：清单留着
             view.evaluateJavascript("!!window.SB_SAYS_READY", new ValueCallback<String>() {
                 @Override
                 public void onReceiveValue(String value) {
@@ -453,7 +642,10 @@ public class MainActivity extends Activity implements Hub.Watcher {
             Link link = Hub.link();
             if (!"https".equals(url.getScheme()) || !HOST.equals(url.getHost()) || !"GET".equals(request.getMethod()))
                 return plain(403, "不能访问别的网站");
-            if (link == null) return plain(503, "还没连上电脑");
+            // 首页（主框架取 "/" 的那一次）没取到要另外处理；脚本、图片、内嵌页这些照旧
+            boolean first = request.isForMainFrame() && "/".equals(url.getEncodedPath());
+            final int mine = home.seq;      // 这是第几次取首页：回报时带上，过期的不认
+            if (link == null) return first ? homeFailed(mine, "还没连上电脑") : plain(503, "还没连上电脑");
             String path = url.getEncodedPath() + (url.getEncodedQuery() == null ? "" : "?" + url.getEncodedQuery());
             final CountDownLatch done = new CountDownLatch(1);
             final Object[] got = new Object[3];
@@ -471,12 +663,20 @@ public class MainActivity extends Activity implements Hub.Watcher {
                     done.countDown();
                 }
             });
+            boolean answered = false;       // 等到了结果（成了或者断了），不是干等一分钟
             try {
-                done.await(60, TimeUnit.SECONDS);
+                answered = done.await(60, TimeUnit.SECONDS);
             } catch (InterruptedException ignored) {
             }
-            if (got[2] == null) return plain(503, "和电脑的连接断了");
+            if (got[2] == null) return first ? homeFailed(mine, Steps.pageError(answered ? 0 : -1, lost())) : plain(503, lost());
             int status = (Integer) got[0];
+            if (first && (status < 200 || status > 299)) return homeFailed(mine, Steps.pageError(status, ""));
+            if (first) runOnUiThread(new Runnable() {      // 取到了：之前没取到的事翻篇，再取不到时间隔从头算
+                @Override
+                public void run() {
+                    home.arrived(mine);
+                }
+            });
             String type = (String) got[1];
             byte[] body = (byte[]) got[2];
             String mime = type.split(";")[0].trim();
@@ -503,18 +703,35 @@ public class MainActivity extends Activity implements Hub.Watcher {
      */
     private static final String PAGE = "(function(){"
             + "if(window.top!==window){window.fetch=function(a,b){return window.top.fetch(a,b)};"
-            + "try{window.sbMobile=window.top.sbMobile}catch(e){}return}"
-            + "var N=window.SBNative,pending=new Map(),seq=0;"
+            + "try{window.sbMobile=window.top.sbMobile}catch(e){}"
+            + "try{window.sbLink=window.top.sbLink}catch(e){}return}"
+            + "var N=window.SBNative,pending=new Map(),seq=0,last=null,heard=null;"
+            // 连接情况：原生那边每次变化叫 __sbHealth；页面只认 sbLink
+            + "window.sbLink={kind:'phone',"
+            + "health:function(){if(last)return last;try{return JSON.parse(N.health())}catch(e){return null}},"
+            + "probe:function(){N.probe&&N.probe()}};"
+            // 页面给 onhealth 赋了回调 = 它自己会提示连接情况：告诉原生，原生的横幅就不叠在上面；赋回 null 再告诉一次
+            + "Object.defineProperty(window.sbLink,'onhealth',{enumerable:true,get:function(){return heard},"
+            + "set:function(f){heard=typeof f==='function'?f:null;try{N.watching&&N.watching(!!heard)}catch(e){}}});"
+            + "window.__sbHealth=function(h){last=h;var f=heard;if(f)try{f(h)}catch(e){}};"
+            // 一条请求走到哪了（中转收下、电脑收到）：只有调用时给了 sbStage 的才回报
+            + "window.__sbStage=function(id,stage){var p=pending.get(id);if(p&&p.stage)try{p.stage(stage)}catch(e){}};"
             + "window.__sbRes=function(id,status,type){var p=pending.get(id),body=N.take(id);if(!p)return;pending.delete(id);"
             + "p.resolve(new Response(body,{status:status,headers:{'Content-Type':type}}))};"
-            + "window.__sbErr=function(id){var p=pending.get(id);if(!p)return;pending.delete(id);"
-            + "p.reject(new TypeError('和电脑的连接断了'))};"
+            // 请求没成：断在哪一段就说哪一段。原因现问原生，不用上次推过来的那份（多半还是「连着」）。
+            // 通道是先报请求失败、后改状态的：这一刻要是还显示连着，等 300 毫秒再问一次；还是连着就说原来那句
+            + "function reason(){var h;try{h=JSON.parse(N.health())}catch(e){h=last}return h&&h.state!=='online'&&h.why||''}"
+            + "window.__sbErr=function(id){var p=pending.get(id);if(!p)return;var why=reason();"
+            + "if(why){pending.delete(id);return p.reject(new TypeError(why))}"
+            // 等的这一小会儿里它还留在 pending 里：页面这时取消的话照常以「已取消」结束；阶段不再回报
+            + "p.stage=null;"
+            + "setTimeout(function(){if(pending.delete(id))p.reject(new TypeError(reason()||'和电脑的连接断了'))},300)};"
             + "window.fetch=function(input,init){init=init||{};"
             + "var url=new URL(typeof input==='string'?input:input.url,location.href);"
             + "if(url.origin!==location.origin)return Promise.reject(new TypeError('不能访问别的网站'));"
             + "return new Promise(function(resolve,reject){var signal=init.signal,id=++seq;"
             + "if(signal&&signal.aborted)return reject(new DOMException('已取消','AbortError'));"
-            + "pending.set(id,{resolve:resolve,reject:reject});"
+            + "pending.set(id,{resolve:resolve,reject:reject,stage:typeof init.sbStage==='function'?init.sbStage:null});"
             + "if(signal)signal.addEventListener('abort',function(){if(pending.delete(id)){N.cancel(id);"
             + "reject(new DOMException('已取消','AbortError'))}},{once:true});"
             + "N.request(id,String(init.method||'GET').toUpperCase(),url.pathname+url.search,"
@@ -533,7 +750,7 @@ public class MainActivity extends Activity implements Hub.Watcher {
     // ---------- 返回键、选文件、通知点进来 ----------
     @Override
     public void onBackPressed() {
-        if (web == null || !loaded) {
+        if (web == null || !home.loaded) {
             moveTaskToBack(true);
             return;
         }
@@ -572,7 +789,7 @@ public class MainActivity extends Activity implements Hub.Watcher {
         super.onNewIntent(intent);
         String thread = intent.getStringExtra("thread");
         if (thread == null || web == null) return;
-        if (loaded) web.evaluateJavascript("openThread(" + Json.quote(thread) + ").catch(function(){})", null);
+        if (home.loaded) web.evaluateJavascript("openThread(" + Json.quote(thread) + ").catch(function(){})", null);
         else wanted = thread;
     }
 
@@ -586,10 +803,13 @@ public class MainActivity extends Activity implements Hub.Watcher {
     protected void onStart() {
         super.onStart();
         if (web == null) return;
-        Hub.visible = true;
+        Hub.visible(true);
         Hub.watch(this);
         Hub.start(this);
         state(Hub.state);
+        started = true;
+        web.removeCallbacks(tick);
+        web.post(tick);
         // 不禁截屏：用户要能截图（2026-12-22 用户要求去掉）
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         if (wantsLock()) {
@@ -606,9 +826,12 @@ public class MainActivity extends Activity implements Hub.Watcher {
     protected void onStop() {
         super.onStop();
         if (web == null) return;
-        Hub.visible = false;
+        started = false;
+        web.removeCallbacks(tick);
+        Hub.visible(false);
         if (lock.getVisibility() != View.VISIBLE) leftAt = SystemClock.elapsedRealtime();
-        if (!Store.flag(this, "notify", true)) Hub.stop();      // 没开通知就不在后台留着连接，省电
+        // 没开通知就不在后台留着连接，省电。手机设置页盖在上面时先留着：它要显示连接情况，由它走的时候再关
+        if (!Store.flag(this, "notify", true) && !Hub.peeking()) Hub.stop();
     }
 
     private void prompt() {

@@ -34,6 +34,7 @@ public class PairActivity extends Activity implements Hub.Watcher, TextureView.S
     private TextureView preview;
     private Camera camera;
     private volatile boolean busy, done;
+    private boolean trying;         // 绑定码已经交上去、正在连：这期间连接情况变了要跟着改字
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     @Override
@@ -111,6 +112,7 @@ public class PairActivity extends Activity implements Hub.Watcher, TextureView.S
         Hub.stop();
         Store.save(this, pairing);
         Hub.watch(this);
+        trying = true;
         Hub.start(this);
     }
 
@@ -123,16 +125,29 @@ public class PairActivity extends Activity implements Hub.Watcher, TextureView.S
             startActivity(new Intent(this, MainActivity.class));
             finish();
         } else if (state == Link.REVOKED) {
+            trying = false;
             Hub.stop();
             Store.clear(this);
             bind.setEnabled(true);
             scan.setEnabled(true);
             status.setText("绑定码不对，或者已经用过、过期了。请在电脑上重新生成一个。");
-        } else if (state == Link.PC_OFFLINE) {
-            status.setText("电脑上的同桥没在运行，或者没打开手机端。打开后会自动连上…");
-        } else if (state == Link.ERROR) {
-            status.setText("连不上服务器，请检查手机的网络。正在重试…");
+        } else {
+            explain();
         }
+    }
+
+    /** 状态没变、原因变了（比如从「手机没网」变成「连不上中转」）也要改字。 */
+    @Override
+    public void health(Link.Health health) {
+        if (trying && !done) explain();
+    }
+
+    /** 连不上时说具体卡在哪：用的就是 Hub 那条连接报上来的原因；它没给原因就还是原来那句。 */
+    private void explain() {
+        int state = Hub.state;
+        Link.Health h = Hub.health;
+        String text = Steps.pairing(state, h != null && h.state == state ? h.why : "");     // 原因还没跟上状态时不拿旧的配
+        if (text != null && !text.contentEquals(status.getText())) status.setText(text);
     }
 
     // ---------- 相机 ----------
