@@ -30,7 +30,8 @@ from typing import get_args
 from . import handoff, tool_prefs
 
 # 派活和取消仍走用户确认，不能因服务名相同就放行所有操作。
-_PASSIVE_TOOLS = ("thread_read", "thread_search", "delegate_capabilities", "task_status")
+# tell_user 只是在用户自己的聊天框里显示一段话，逐次确认反而要用户先点一下才看得到
+_PASSIVE_TOOLS = ("thread_read", "thread_search", "delegate_capabilities", "task_status", "tell_user")
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash", "PowerShell"}
 

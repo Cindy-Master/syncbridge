@@ -133,6 +133,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .row.me .bub{max-width:82%;background:var(--me);border-radius:18px;padding:10px 16px;white-space:pre-wrap;word-break:break-word}
 .row.ai .bub{width:100%;white-space:pre-wrap;word-break:break-word;line-height:1.75}
 .who{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--faint);margin:18px 0 -6px}
+.who .told{color:var(--accent);border:1px solid currentColor;border-radius:999px;padding:0 6px;line-height:16px}
 .pi{display:inline-flex;align-items:center;gap:5px}
 .tool{margin:4px 0;border-radius:9px;font-size:13px;color:var(--sub)}
 .tool summary{cursor:pointer;padding:4px 8px;display:flex;gap:8px;align-items:center;list-style:none;border-radius:8px}
@@ -213,6 +214,8 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;--chat-max:820px;--de
 .fold{display:flex;align-items:center;gap:6px;color:var(--faint);font-size:13.5px;margin:14px 0 6px;padding:2px 0 8px;border:none;border-bottom:1px solid var(--line);background:none;width:100%;border-radius:0;text-align:left}
 .fold:hover{color:var(--text);background:none}
 .fold svg{transition:transform .15s} .fold.open svg{transform:rotate(90deg)}
+.peer-fold .pf-who{flex:none;color:var(--sub)} .peer-fold .pf-at{flex:none}
+.peer-fold .pf-said{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .live{display:flex;align-items:center;gap:8px;color:var(--faint);font-size:13px;margin:12px 0}
 .files{border:1px solid var(--line);border-radius:12px;margin:12px 0;background:var(--card);font-size:13px}
 .files .fh{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px;color:var(--sub)}
@@ -2825,7 +2828,10 @@ function hideTool(i, mode){
   if (!isTool(i) || needsAttention(i)) return false;
   return mode === "hidden" || mode === "zen" || (mode === "successful" && i.status === "done" && !i.data?.exit_code);
 }
+// 调用 tell_user 的那一行命令：它写的话已经单独显示出来了，命令本身不再占一行（出错的照常显示）
+const toldCall = i => isTool(i) && i.status === "done" && /syncbridge/.test(i.data?.tool || "") && /tell_user$/.test(i.data?.tool || "");
 function visibleItems(list, busy, mode){
+  list = list.filter(i => !toldCall(i));
   if (mode === "line" || mode === "expanded") return list;
   if (mode !== "zen") return list.filter(i => !hideTool(i,mode));
   // 每次用户开口都是一道分界。最后一段要等本轮真正结束才能确定哪条是答复。
@@ -2836,7 +2842,7 @@ function visibleItems(list, busy, mode){
       if (answer) keep.add(answer);
       answer = null;
       keep.add(i);
-    } else if (needsAttention(i) || i.data?.tasks) keep.add(i);     // 任务清单在极简模式里也留着
+    } else if (needsAttention(i) || i.data?.tasks || i.data?.to_user) keep.add(i);     // 任务清单、写给你的话在极简模式里也留着
     else if (!i.data?.subagent && i.kind === "assistant" && i.status === "done" && i.text?.trim()) answer = i;
   }
   if (!busy && answer) keep.add(answer);
@@ -2868,7 +2874,7 @@ function dur(sec){
 function lastAi(turn){ for (let k = turn.items.length - 1; k >= 0; k--) if (turn.items[k].kind === "assistant") return k; return -1; }
 function plan(turn, live){
   if (live || !turn.user || !findBar.hidden) return null;
-  const xs = turn.items, keep = new Set(xs.filter(i => i.steps || needsAttention(i) || i.kind === "notice" || i.kind === "user").map(i => i.id));
+  const xs = turn.items, keep = new Set(xs.filter(i => i.steps || needsAttention(i) || i.kind === "notice" || i.kind === "user" || i.data?.to_user).map(i => i.id));
   const tk = lastAi(turn);
   if (tk >= 0){
     keep.add(xs[tk].id);
@@ -2900,6 +2906,58 @@ function foldRow(uid, p, open){
   if (!p.hidden) return h("div", {class:"fold"}, p.label, p.tokens);
   return h("button", {class: "fold" + (open ? " open" : ""), "data-fold": uid, title: open ? "收起过程" : `展开看过程（${p.hidden} 条）`,
     onclick: () => { open ? expanded.delete(uid) : expanded.add(uid); renderAll(true); }}, h("span", {}, p.label), p.tokens, ICON.chev());
+}
+// ---------- 别的对话发来消息、回答已经当回信送走的那几轮：折成一行（2026-12-24 用户提） ----------
+// 这几轮里主对话写的话是给对方看的，照常画出来就挤在你和主对话的聊天里，答你的话一再被顶上去，
+// 看着看着就找不到了。挨着的几轮合成一行，点开照常看全部；
+// 用 tell_user 写给你的、出错的、要你确认或回答的，折着也照常露出来。
+// 只折回答真送走了的：单独用 peer_send 回过对方的那一轮，剩下的话是写给你的；回信、子任务做完、
+// 后台通知那几种轮次里，主对话的话也是写给你的，都照常显示。
+const peerOpen = new Set();     // 点开了的（按那一轮用户记录的编号）
+const othersSaid = i => !!(i.data?.peer || i.data?.peer_reply || i.data?.delegated || i.data?.wake);
+const repliedMark = i => i.kind === "notice" && (!!i.data?.peer_replied || (i.text || "").startsWith("上面的回答已作为回信送给「"));
+const peerSendCall = i => isTool(i) && /syncbridge/.test(i.data?.tool || "") && /peer_send$/.test(i.data?.tool || "");
+function peerTurn(t, live){
+  if (!t?.user?.data?.peer || t.items.some(i => i.kind === "user" && !othersSaid(i))) return false;     // 你中途插过话的不折
+  if (t.items.some(repliedMark)) return true;      // 送回信时会标一行
+  if (t.items.some(peerSendCall)) return false;    // 单独回过：这一轮剩下的话是写给你的
+  // 更早的记录没有那一行：没单独回过、又有回答，回答就是自动送走的。正在进行的先折着，免得一闪
+  return !!live || t.items.some(i => i.kind === "assistant" && !i.data?.subagent && i.text?.trim());
+}
+const clock = sec => new Date(sec * 1000).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", hour12: false});
+function peerFold(group, live, open){
+  const ids = group.map(t => t.user.id);
+  const titles = [...new Set(group.map(t => t.user.data.peer.title || "另一个对话"))];
+  const who = titles.slice(0, 2).map(x => "「" + x + "」").join("") + (titles.length > 2 ? ` 等 ${titles.length} 个对话` : "");
+  const last = group.at(-1), info = last.user.data.turn || {};
+  const end = info.ended || Math.max(last.user.created, ...last.items.map(i => i.updated || i.created || 0));
+  const from = clock(group[0].user.created), to = clock(end);
+  const said = group.flatMap(t => t.items).findLast(i => i.kind === "assistant" && !i.data?.subagent && !i.data?.to_user && i.text?.trim());
+  const line = (said?.text || "").trim().split("\n")[0].replace(/[*`#>|]/g, "").trim();
+  const count = group.reduce((n, t) => n + t.items.length + 1, 0);
+  return h("button", {class: "fold peer-fold" + (open ? " open" : ""), "data-peer-fold": ids[0], title: open ? "收起" : `展开看往来（${count} 条）`,
+    onclick: () => { if (open) ids.forEach(id => peerOpen.delete(id)); else peerOpen.add(ids[0]); renderAll(true); }},
+    h("span", {class: "pf-who"}, "与" + who + "往来" + (group.length > 1 ? ` ${group.length} 轮` : "")),
+    h("span", {class: "pf-at"}, live ? "进行中" : from === to ? from : from + "–" + to),
+    line ? h("span", {class: "pf-said"}, "回：" + (line.length > 60 ? line.slice(0, 57) + "…" : line)) : null, ICON.chev());
+}
+// 画一串轮：挨着的、回答已送走的来消息轮合成一行；liveAt 是正在进行的那一轮在这串里的位置（没有就是 -1）
+function turnsNodes(turns, liveAt, mode, openCards){
+  const out = [];
+  for (let n = 0; n < turns.length; n++){
+    if (!findBar.hidden || !peerTurn(turns[n], n === liveAt)){ out.push(...turnNodes(turns[n], n === liveAt, mode, openCards)); continue; }
+    let m = n;
+    while (m + 1 < turns.length && peerTurn(turns[m + 1], m + 1 === liveAt)) m++;
+    const group = turns.slice(n, m + 1), live = liveAt >= n && liveAt <= m, open = group.some(t => peerOpen.has(t.user.id));
+    out.push(peerFold(group, live, open));
+    if (open) group.forEach((t, k) => out.push(...turnNodes(t, n + k === liveAt, mode, openCards)));
+    else {
+      for (const t of group) for (const i of t.items) if (i.data?.to_user || needsAttention(i)) out.push(node(i, true));
+      if (live) out.push(liveRow(group.at(-1).user));
+    }
+    n = m;
+  }
+  return out;
 }
 function counts(f){
   return h("span", {class:"counts"}, h("span", {class:"plus"}, "+" + f.add), " ", h("span", {class:"minus"}, "−" + f.del));
@@ -3677,8 +3735,10 @@ function node(i, showWho = true, side = false){
       atts.length ? h("div", {class: "att"}, ...atts.map(a => a.kind === "image" ? h("img", {src: url(a) + "&t=" + TOKEN, alt: a.name, title: a.name}) : h("a", {href: "#", title: a.path}, "📄 " + a.name))) : null),
       side || i.data?.steer ? null : h("button", {class:"ghost rewind", onclick:() => askRewind(i)}, "从这里重来"));
   }
+  // 用 tell_user 单独写给你的（别的对话发来消息的那一轮里，要你看、要你拍板的话）：总带着名字和「写给你」
   if (i.kind === "assistant") return h("div", {"data-id": i.id},
-    showWho ? h("div", {class: "who"}, h("span", {class: "pi"}, picon(i.provider), NAMES[i.provider] || i.provider), i.model ? " · " + i.model : "", i.data?.imported ? " · 导入" : "") : null,
+    showWho || i.data?.to_user ? h("div", {class: "who"}, h("span", {class: "pi"}, picon(i.provider), NAMES[i.provider] || i.provider), i.model ? " · " + i.model : "", i.data?.imported ? " · 导入" : "",
+      i.data?.to_user ? h("span", {class: "told"}, "写给你") : null) : null,
     h("div", {class: "row ai"}, h("div", {class: "bub md"}, i.text ? md(i.text) : (i.status === "running" ? "…" : ""))));
   if (i.kind === "command" || i.kind === "file_change"){
     const d = i.data || {}; const label = i.kind === "command" ? (d.command || i.text) : ((d.paths || []).join("、") || i.text);
@@ -3956,7 +4016,8 @@ function turnNodes(t, live, mode, openCards){
     if (i.steps && openCards.has(i.id)) el.open = true;
     else if (i.steps && !findBar.hidden){ el.dataset.findOpen = ""; el.open = true; }
     out.push(el);
-    if (i.kind === "assistant") seenAi = true;
+    // 写给你的那条后面接着的回答重新标上是谁说的：不然看着像也是写给你的
+    if (i.kind === "assistant") seenAi = !i.data?.to_user;
     if (!live && k === tk && (i.text || "").trim()) out.push(h("div", {class: "acts"},
       h("button", {class: "ghost", title: "复制这段回复", "data-copy": i.id, onclick: () => copy(i.text)}, ICON.copy()),
       cur.kind || i.steps ? null : h("button", {class: "ghost", title: "从这条回答分叉出一个新对话（原对话不动）", "data-fork": i.id, onclick: e => forkFrom(i.id, e.currentTarget)}, ICON.fork())));
@@ -3982,7 +4043,7 @@ function showEarlier(all){
   const add = hiddenTurns.splice(all ? 0 : windowStart(hiddenTurns, hiddenTurns.length, TURNS_MORE));
   firstShown = hiddenTurns.length ? turnStart(add[0]) : 0;
   const mode = findBar.hidden ? prefs.tools : "line", none = new Set();
-  row.after(...add.flatMap(t => turnNodes(t, false, mode, none)));
+  row.after(...turnsNodes(add, -1, mode, none));
   if (hiddenTurns.length || missing) row.textContent = earlierRow().textContent; else row.remove();
   box.scrollTop = at + box.scrollHeight - before;
 }
@@ -4013,7 +4074,7 @@ function renderAll(keepScroll){
   hiddenTurns = turns.slice(0, from);
   firstShown = from || missing ? turnStart(turns[from]) : 0;
   if (from || missing) out.push(earlierRow());
-  for (let n = from; n < turns.length; n++) out.push(...turnNodes(turns[n], !!running && n === turns.length - 1, mode, openCards));
+  out.push(...turnsNodes(turns.slice(from), running ? turns.length - 1 - from : -1, mode, openCards));
   const qb = queueBox(); if (qb) out.push(qb);
   for (const el of out){
     if (el.tagName === "DETAILS") restoreOpen(el);
@@ -4601,7 +4662,7 @@ async function jumpToQuote(q){
   if (!find() && missing) await loadAll();
   if (!find()){   // 引用的过程说明可能已经收起来了
     const turn = turnsOf([...items.values()].sort((a,b) => a.ordinal - b.ordinal)).find(t => t.items.some(i => i.id === q.id));
-    if (turn?.user){ expanded.add(turn.user.id); firstShown = 0; renderAll(true); }
+    if (turn?.user){ expanded.add(turn.user.id); peerOpen.add(turn.user.id); firstShown = 0; renderAll(true); }
   }
   const b = find();
   if (!b) return toast("找不到原来的回复");

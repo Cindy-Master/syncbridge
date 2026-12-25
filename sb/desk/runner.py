@@ -437,9 +437,9 @@ class Desk:
         if self.closing:
             raise ValueError("同桥正在关闭")
 
-    def _notice(self, tid, text, provider=""):
+    def _notice(self, tid, text, provider="", data=None):
         """对话里的提示（换工具交接了多少条等）：存成记录，刷新页面、重画都还在；交接时不会带过去。"""
-        self._publish(tid, "item", self.store.add_item(tid, "notice", text, None, provider))
+        self._publish(tid, "item", self.store.add_item(tid, "notice", text, data, provider))
 
     # ---------- 事件 ----------
     def _publish(self, tid, kind, data):
@@ -1429,7 +1429,8 @@ class Desk:
             title = me["title"] or "（未命名）"
             message = (f"【来自对话「{title}」（编号 {tid}）的消息】\n{text}\n\n"
                        "（这是另一个对话里的 AI 发来的。你答完后，回答会自动送回给它；"
-                       "已经用 peer_send 单独回过它的话，就不再自动送。）")
+                       "已经用 peer_send 单独回过它的话，就不再自动送。这一轮在用户的聊天框里只折成一行，"
+                       "要让用户看到的进度、结论、要用户拍板的事，用 tell_user 发给用户，那样不会送给对方。）")
             run = self.running.get(tid)
             if run is not None:     # 这一轮单独回过谁：轮末就不再把整轮回答当回信送给它
                 run.setdefault("peer_sent", {})[to] = time.time()
@@ -1446,6 +1447,23 @@ class Desk:
                 "paused": "对方的排队暂停着，用户点「继续」后才会处理。"}[status]
         return {"to": to, "title": target["title"], "status": status, "hop": hop,
                 "next": note + "答完会把回答送回来并叫醒你，不用轮询；没别的事就结束这一轮。"}
+
+    @_writing
+    def tell_user(self, tid, text):
+        """把一段话单独显示给用户：聊天框里照常显示、不折叠，也不当回信送给别的对话。
+        别的对话发来消息的那一轮，回答会自动送回给对方，用户那边只折成一行；那一轮里要给用户看的话走这里。
+        2026-12-24 用户提：主对话回子任务的话挤在自己的聊天框里，看着看着就找不到给自己的回答了。"""
+        text = (text or "").strip()
+        if not text or len(text) > 60000:
+            raise ValueError("要说的话不能为空或超过 60000 个字")
+        with self.cond:
+            self._check_open()
+            t = self._active_thread(tid)
+            run = self.running.get(tid) or {}
+            item = self.store.add_item(tid, "assistant", text, {"to_user": True},
+                                       run.get("provider") or t["provider"], run.get("model") or t["model"])
+        self._publish(tid, "item", item)
+        return {"shown": True, "next": "已经显示给用户了，不会送给别的对话。"}
 
     def _peer_target(self, tid, to):
         """发消息的对象：对话编号，或子任务编号。子任务、孙任务只认同一个主对话下的；已取消的不收。调用方持有 cond。"""
@@ -1496,28 +1514,43 @@ class Desk:
         items = self.store.items(tid)
         asked = [i for i in items if i["kind"] == "user" and i["ordinal"] >= user["ordinal"]
                  and isinstance(i["data"].get("peer"), dict) and (i["id"] == user["id"] or i["data"].get("steer"))]
-        return [r for r in (self._peer_reply(tid, ask, state, items) for ask in asked
-                            if sent.get(ask["data"]["peer"].get("from"), 0) < ask["created"]
-                            and ask["data"]["peer"].get("from") != notified) if r]
+        # 同一个对方这一轮发来好几条（开头一条，中途又插进来几条）：只送一份，从它最早那条之后算起，
+        # 后面几条的回答都在里面。原来一条一份，内容大段重叠，2026-12-24 同一份交接报告送到了 3 遍，
+        # 对方的 AI 又写了两条「重复送达，没有新内容」，全挤在用户的聊天框里。
+        # 来回次数记这几条里最大的，免得算少了。
+        first, hops = {}, {}
+        for ask in asked:
+            src = ask["data"]["peer"].get("from")
+            if sent.get(src, 0) >= ask["created"] or src == notified:
+                continue
+            first.setdefault(src, ask)
+            hop = ask["data"]["peer"].get("hop")
+            hops[src] = max(hops.get(src, 0), hop if isinstance(hop, int) else 0)
+        return [r for r in (self._peer_reply(tid, ask, state, items, hops[src]) for src, ask in first.items()) if r]
 
-    def _peer_reply(self, tid, user, state, items):
+    def _peer_reply(self, tid, user, state, items, hop=None):
         peer = user["data"]["peer"]
         src = self.store.thread(peer.get("from", ""))
         if not src or src["archived"] or self._cancelled_task(src["id"]):
             return None
         me = self.store.thread(tid) or {}
-        texts = [i["text"] for i in items       # 子代理说的话不算：那是它们自己干活的过程
+        texts = [i["text"] for i in items       # 子代理说的话不算：那是它们自己干活的过程；用 tell_user 写给用户的也不算
                  if i["kind"] == "assistant" and i["ordinal"] > user["ordinal"] and (i["text"] or "").strip()
-                 and not i["data"].get("subagent")]
+                 and not i["data"].get("subagent") and not i["data"].get("to_user")]
         answer = "\n\n".join(texts).strip()[-20000:]
         if state != "done":
             answer = {"error": "对方这一轮出错了", "stopped": "对方这一轮被停下了"}[state] + ("。已有的回答：\n" + answer if answer else "。")
         title = me.get("title") or "（未命名）"
-        message = f"【对话「{title}」（编号 {tid}）的回信】\n" + (answer or "（对方没有文字回答）")
-        q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title, "hop": peer.get("hop", 0)}},
+        # 末尾说清楚：回信不会再自动回信，这一轮写的话对方收不到。原来没说，收信的 AI 以为照样会送过去，
+        # 2026-12-24 写给对方的追加指示只留在了用户的聊天框里，对方一直不知道
+        message = (f"【对话「{title}」（编号 {tid}）的回信】\n" + (answer or "（对方没有文字回答）")
+                   + "\n\n（这是对方的回信。你这一轮写的话不会送给它，要回它、给它新的指示，就用 peer_send 发。）")
+        q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title,
+                                                                     "hop": peer.get("hop", 0) if hop is None else hop}},
                                  src["provider"], src["model"], src["mode"])
-        # 在这边标一行：这段回答是写给对方的，送过去了（原来看着跟普通回答一样，像是没回对方，2026-12-23 用户问）
-        self._notice(tid, f"上面的回答已作为回信送给「{src['title'] or '（未命名）'}」")
+        # 在这边标一行：这段回答是写给对方的，送过去了（原来看着跟普通回答一样，像是没回对方，2026-12-23 用户问）。
+        # 页面认这个标记把这一轮折成一行：回答真送走了才折；单独用 peer_send 回过的那一轮，剩下的话是写给用户的
+        self._notice(tid, f"上面的回答已作为回信送给「{src['title'] or '（未命名）'}」", data={"peer_replied": {"to": src["id"]}})
         self._wake_event(src["id"], message=True)
         self._queue_event(src["id"])
         return src["id"], q
