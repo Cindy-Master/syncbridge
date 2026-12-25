@@ -437,9 +437,9 @@ class Desk:
         if self.closing:
             raise ValueError("同桥正在关闭")
 
-    def _notice(self, tid, text, provider=""):
+    def _notice(self, tid, text, provider="", data=None):
         """对话里的提示（换工具交接了多少条等）：存成记录，刷新页面、重画都还在；交接时不会带过去。"""
-        self._publish(tid, "item", self.store.add_item(tid, "notice", text, None, provider))
+        self._publish(tid, "item", self.store.add_item(tid, "notice", text, data, provider))
 
     # ---------- 事件 ----------
     def _publish(self, tid, kind, data):
@@ -1548,8 +1548,9 @@ class Desk:
         q = self.store.queue_add(src["id"], message, {"peer_reply": {"from": tid, "title": title,
                                                                      "hop": peer.get("hop", 0) if hop is None else hop}},
                                  src["provider"], src["model"], src["mode"])
-        # 在这边标一行：这段回答是写给对方的，送过去了（原来看着跟普通回答一样，像是没回对方，2026-12-23 用户问）
-        self._notice(tid, f"上面的回答已作为回信送给「{src['title'] or '（未命名）'}」")
+        # 在这边标一行：这段回答是写给对方的，送过去了（原来看着跟普通回答一样，像是没回对方，2026-12-23 用户问）。
+        # 页面认这个标记把这一轮折成一行：回答真送走了才折；单独用 peer_send 回过的那一轮，剩下的话是写给用户的
+        self._notice(tid, f"上面的回答已作为回信送给「{src['title'] or '（未命名）'}」", data={"peer_replied": {"to": src["id"]}})
         self._wake_event(src["id"], message=True)
         self._queue_event(src["id"])
         return src["id"], q
